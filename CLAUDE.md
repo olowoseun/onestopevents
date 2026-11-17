@@ -34,3 +34,7 @@ Every Payload collection and sensitive field must enforce these three roles (`us
 
 This project uses the Payload CMS skill at `.claude/skills/payload/`.
 Start with `.claude/skills/payload/SKILL.md` for a quick reference, then see `.claude/skills/payload/reference/` for detailed docs.
+
+## Git Hygiene
+- Never stage or commit `.env`, `.env.*`, or local database dumps.
+- After completing a milestone and verifying `npx tsc --noEmit` passes, summarize all modified files so the user can review `git diff` before committing.
