@@ -73,12 +73,18 @@ export interface Config {
     items: Item;
     bundles: Bundle;
     'item-maintenance': ItemMaintenance;
+    customers: Customer;
+    bookings: Booking;
     'payload-kv': PayloadKv;
     'payload-locked-documents': PayloadLockedDocument;
     'payload-preferences': PayloadPreference;
     'payload-migrations': PayloadMigration;
   };
-  collectionsJoins: {};
+  collectionsJoins: {
+    customers: {
+      bookings: 'bookings';
+    };
+  };
   collectionsSelect: {
     users: UsersSelect<false> | UsersSelect<true>;
     media: MediaSelect<false> | MediaSelect<true>;
@@ -86,6 +92,8 @@ export interface Config {
     items: ItemsSelect<false> | ItemsSelect<true>;
     bundles: BundlesSelect<false> | BundlesSelect<true>;
     'item-maintenance': ItemMaintenanceSelect<false> | ItemMaintenanceSelect<true>;
+    customers: CustomersSelect<false> | CustomersSelect<true>;
+    bookings: BookingsSelect<false> | BookingsSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
     'payload-locked-documents': PayloadLockedDocumentsSelect<false> | PayloadLockedDocumentsSelect<true>;
     'payload-preferences': PayloadPreferencesSelect<false> | PayloadPreferencesSelect<true>;
@@ -259,6 +267,83 @@ export interface ItemMaintenance {
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "customers".
+ */
+export interface Customer {
+  id: number;
+  fullName: string;
+  companyName?: string | null;
+  email: string;
+  phone: string;
+  billingAddress?: string | null;
+  notes?: string | null;
+  bookings?: {
+    docs?: (number | Booking)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "bookings".
+ */
+export interface Booking {
+  id: number;
+  /**
+   * Assigned automatically.
+   */
+  bookingNumber?: string | null;
+  status: 'quote' | 'confirmed' | 'dispatched' | 'returned' | 'cancelled';
+  /**
+   * Defaults to the staff member who created it.
+   */
+  assignedAgent?: (number | null) | User;
+  customer: number | Customer;
+  eventStartDate: string;
+  eventEndDate: string;
+  /**
+   * Defaults to 1 day before the event (transit). Edit to override.
+   */
+  blockedStartDate: string;
+  /**
+   * Defaults to 1 day after the event (cleaning). Edit to override.
+   */
+  blockedEndDate: string;
+  deliveryAddress?: string | null;
+  lineItems: {
+    lineType: 'item' | 'bundle';
+    item?: (number | null) | Item;
+    bundle?: (number | null) | Bundle;
+    quantity: number;
+    /**
+     * Daily rate captured when the line was added.
+     */
+    unitPriceSnapshot?: number | null;
+    /**
+     * Quantity × unit price × rental days.
+     */
+    lineTotal?: number | null;
+    bundleComponentsSnapshot?:
+      | {
+          item: number | Item;
+          quantityPerBundle: number;
+          id?: string | null;
+        }[]
+      | null;
+    id?: string | null;
+  }[];
+  subtotal?: number | null;
+  securityDeposit?: number | null;
+  totalAmount?: number | null;
+  notes?: string | null;
+  seedKey?: string | null;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "payload-kv".
  */
 export interface PayloadKv {
@@ -304,6 +389,14 @@ export interface PayloadLockedDocument {
     | ({
         relationTo: 'item-maintenance';
         value: number | ItemMaintenance;
+      } | null)
+    | ({
+        relationTo: 'customers';
+        value: number | Customer;
+      } | null)
+    | ({
+        relationTo: 'bookings';
+        value: number | Booking;
       } | null);
   globalSlug?: string | null;
   user: {
@@ -455,6 +548,61 @@ export interface ItemMaintenanceSelect<T extends boolean = true> {
   isResolved?: T;
   resolvedAt?: T;
   reportedBy?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "customers_select".
+ */
+export interface CustomersSelect<T extends boolean = true> {
+  fullName?: T;
+  companyName?: T;
+  email?: T;
+  phone?: T;
+  billingAddress?: T;
+  notes?: T;
+  bookings?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "bookings_select".
+ */
+export interface BookingsSelect<T extends boolean = true> {
+  bookingNumber?: T;
+  status?: T;
+  assignedAgent?: T;
+  customer?: T;
+  eventStartDate?: T;
+  eventEndDate?: T;
+  blockedStartDate?: T;
+  blockedEndDate?: T;
+  deliveryAddress?: T;
+  lineItems?:
+    | T
+    | {
+        lineType?: T;
+        item?: T;
+        bundle?: T;
+        quantity?: T;
+        unitPriceSnapshot?: T;
+        lineTotal?: T;
+        bundleComponentsSnapshot?:
+          | T
+          | {
+              item?: T;
+              quantityPerBundle?: T;
+              id?: T;
+            };
+        id?: T;
+      };
+  subtotal?: T;
+  securityDeposit?: T;
+  totalAmount?: T;
+  notes?: T;
+  seedKey?: T;
   updatedAt?: T;
   createdAt?: T;
 }

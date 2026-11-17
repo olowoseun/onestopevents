@@ -5,12 +5,15 @@ import { buildConfig } from 'payload'
 import { fileURLToPath } from 'url'
 import sharp from 'sharp'
 
-import { Bundles } from './collections/Bundles'
-import { Categories } from './collections/Categories'
-import { ItemMaintenance } from './collections/ItemMaintenance'
-import { Items } from './collections/Items'
-import { Media } from './collections/Media'
-import { Users } from './collections/Users'
+import { Bookings } from './collections/bookings'
+import { Bundles } from './collections/bundles'
+import { Categories } from './collections/categories'
+import { Customers } from './collections/customers'
+import { ItemMaintenance } from './collections/item-maintenance'
+import { Items } from './collections/items'
+import { Media } from './collections/media'
+import { Users } from './collections/users'
+import { migrations } from './migrations'
 
 const filename = fileURLToPath(import.meta.url)
 const dirname = path.dirname(filename)
@@ -22,7 +25,7 @@ export default buildConfig({
       baseDir: path.resolve(dirname),
     },
   },
-  collections: [Users, Media, Categories, Items, Bundles, ItemMaintenance],
+  collections: [Users, Media, Categories, Items, Bundles, ItemMaintenance, Customers, Bookings],
   editor: lexicalEditor(),
   secret: process.env.PAYLOAD_SECRET || '',
   typescript: {
@@ -32,6 +35,9 @@ export default buildConfig({
     pool: {
       connectionString: process.env.DATABASE_URL || '',
     },
+    // Dev uses schema push; production applies these migrations on boot.
+    migrationDir: path.resolve(dirname, 'migrations'),
+    prodMigrations: migrations,
   }),
   sharp,
   plugins: [],

@@ -9,6 +9,7 @@ import { hasRole, ROLES } from '@/access/roles'
 import { daysInRange, toDay } from '@/lib/dates'
 import {
   checkItemsAvailability,
+  MAX_RANGE_DAYS,
   getAvailableBundles,
   getAvailableInventory,
   type AvailabilityCheck,
@@ -16,7 +17,6 @@ import {
   type ItemAvailability,
 } from '@/services/availability'
 
-const MAX_RANGE_DAYS = 366
 
 const day = z
   .string()

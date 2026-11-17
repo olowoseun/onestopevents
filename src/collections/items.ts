@@ -8,6 +8,16 @@ import {
   superAdminWriteOnly,
   warehouseOrAdminWriteOnly,
 } from '@/access/roles'
+import { integerValidate } from '@/fields/integer'
+import type { Item } from '@/payload-types'
+import {
+  assertItemDeletable,
+  assertNotReservedInFuture,
+  assertStockCoversFuture,
+  itemArchived,
+  itemStockReduced,
+  lockStock,
+} from '@/services/inventory'
 
 /** Staff see everything; the public only sees non-archived items. */
 const staffOrNotArchived: Access = ({ req: { user } }) => {
@@ -38,6 +48,36 @@ export const Items: CollectionConfig = {
     update: isWarehouseOrAdmin,
     delete: isSuperAdmin,
   },
+  hooks: {
+    beforeChange: [
+      async ({ data, operation, originalDoc, req }) => {
+        // Lowering stock or archiving must not leave confirmed bookings short: lock the item
+        // now (same locks as booking confirmation) and re-check in afterChange.
+        const original = operation === 'update' ? (originalDoc as Item) : undefined
+        if (original && (itemStockReduced(data, original) || itemArchived(data, original))) {
+          await lockStock(req, [original.id])
+        }
+        return data
+      },
+    ],
+    afterChange: [
+      async ({ doc, operation, previousDoc, req }) => {
+        // Same conditions as beforeChange, re-derived from the written row (no shared state).
+        // Throwing a 409 here rolls the whole write back.
+        if (operation !== 'update') return doc
+        if (itemArchived(doc, previousDoc)) await assertNotReservedInFuture(req, doc.id)
+        if (itemStockReduced(doc, previousDoc)) await assertStockCoversFuture(req, doc.id)
+        return doc
+      },
+    ],
+    beforeDelete: [
+      async ({ id, req }) => {
+        // References are ON DELETE SET NULL: refuse instead of silently dropping reservations.
+        await lockStock(req, [Number(id)])
+        await assertItemDeletable(req, Number(id))
+      },
+    ],
+  },
   fields: [
     {
       type: 'row',
@@ -60,6 +100,7 @@ export const Items: CollectionConfig = {
       type: 'number',
       required: true,
       min: 0,
+      validate: integerValidate,
       access: warehouseOrAdminWriteOnly,
       admin: {
         description:

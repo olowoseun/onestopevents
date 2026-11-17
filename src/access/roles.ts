@@ -7,14 +7,20 @@ import type { User } from '@/payload-types'
  * - super_admin:       full CRUD on everything, user management, pricing edits, hard deletes.
  * - warehouse_manager: read all; update `totalOwned` on Items; maintenance & booking status.
  *                      CANNOT edit pricing or delete records.
- * - sales_agent:       read catalog; CRUD Customers; create/update quote/confirmed Bookings.
- *                      CANNOT edit Items stock/pricing or manage Users.
+ * - sales_agent:       read catalog; full CRUD on Customers (customers with bookings can't be
+ *                      deleted by anyone); create/update quote/confirmed Bookings and delete
+ *                      quotes. CANNOT edit Items stock/pricing, manage Users, or delete
+ *                      confirmed bookings.
  *
  * Roles are stored in the JWT (`saveToJWT`), so these checks need no DB queries.
  */
 export type Role = User['role']
 
-export const ROLES = ['super_admin', 'warehouse_manager', 'sales_agent'] as const satisfies readonly Role[]
+export const ROLES = [
+  'super_admin',
+  'warehouse_manager',
+  'sales_agent',
+] as const satisfies readonly Role[]
 
 export const ROLE_LABELS: Record<Role, string> = {
   super_admin: 'Super Admin',
@@ -48,6 +54,15 @@ export const fieldIsSuperAdmin: FieldAccess = ({ req: { user } }) => hasRole(use
 
 export const fieldIsWarehouseOrAdmin: FieldAccess = ({ req: { user } }) =>
   hasRole(user, 'super_admin', 'warehouse_manager')
+
+export const fieldIsSalesOrAdmin: FieldAccess = ({ req: { user } }) =>
+  hasRole(user, 'super_admin', 'sales_agent')
+
+/** Spread into a field's `access` to make it writable by super_admin or sales_agent. */
+export const salesOrAdminWriteOnly = {
+  create: fieldIsSalesOrAdmin,
+  update: fieldIsSalesOrAdmin,
+} as const
 
 /** Spread into a field's `access` to make it writable by super_admin only. */
 export const superAdminWriteOnly = {

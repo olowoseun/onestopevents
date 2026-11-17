@@ -1,21 +1,16 @@
-import { ValidationError, type CollectionConfig, type FieldHook } from 'payload'
+import { ValidationError, type CollectionConfig } from 'payload'
 
 import { isAuthenticated, isSuperAdmin, isWarehouseOrAdmin } from '@/access/roles'
-import { toDay, toDayNoonISO } from '@/lib/dates'
+import { dayDateField } from '@/fields/day-date'
+import { integerValidate } from '@/fields/integer'
+import { toDay } from '@/lib/dates'
+import { relationId } from '@/lib/relations'
 import type { ItemMaintenance as ItemMaintenanceDoc } from '@/payload-types'
-
-/** Store day-only dates as 12:00 UTC, matching the admin `dayOnly` picker. */
-const normalizeDay: FieldHook = ({ value }) =>
-  typeof value === 'string' || value instanceof Date ? toDayNoonISO(value) : value
-
-const relationId = (value: unknown): number | string | undefined => {
-  if (typeof value === 'number' || typeof value === 'string') return value
-  if (typeof value === 'object' && value !== null && 'id' in value) {
-    const { id } = value
-    if (typeof id === 'number' || typeof id === 'string') return id
-  }
-  return undefined
-}
+import {
+  assertStockCoversMaintenance,
+  lockStock,
+  maintenanceReducesStock,
+} from '@/services/inventory'
 
 /**
  * Maintenance holdbacks. Unresolved records overlapping a date range reduce availability
@@ -66,9 +61,17 @@ export const ItemMaintenance: CollectionConfig = {
       },
     ],
     beforeChange: [
-      ({ data, operation, originalDoc, req }) => {
+      async ({ data, operation, originalDoc, req }) => {
         // Always attribute new records to the signed-in user (prevents spoofing reportedBy).
         if (operation === 'create' && req.user) data.reportedBy = req.user.id
+
+        // Holdbacks that take stock away must not over-allocate confirmed bookings: lock the
+        // item now (same locks as booking confirmation), re-check after the write.
+        const original = operation === 'update' ? (originalDoc as ItemMaintenanceDoc) : undefined
+        const itemId = relationId(data.item ?? original?.item)
+        if (itemId !== undefined && maintenanceReducesStock(data, original)) {
+          await lockStock(req, [itemId])
+        }
 
         const isResolved: unknown = data.isResolved ?? originalDoc?.isResolved
         if (isResolved === true) {
@@ -81,13 +84,23 @@ export const ItemMaintenance: CollectionConfig = {
         return data
       },
     ],
+    afterChange: [
+      async ({ doc, operation, previousDoc, req }) => {
+        // Same condition as beforeChange, re-derived from the written row (no shared state,
+        // so parallel writes on one request can't skip each other's check). Throwing a 409
+        // here rolls the whole write back.
+        const previous = operation === 'update' ? previousDoc : undefined
+        if (maintenanceReducesStock(doc, previous)) await assertStockCoversMaintenance(req, doc)
+        return doc
+      },
+    ],
   },
   fields: [
     {
       type: 'row',
       fields: [
         { name: 'item', type: 'relationship', relationTo: 'items', required: true, index: true },
-        { name: 'quantity', type: 'number', required: true, min: 1 },
+        { name: 'quantity', type: 'number', required: true, min: 1, validate: integerValidate },
         {
           name: 'reason',
           type: 'select',
@@ -104,22 +117,8 @@ export const ItemMaintenance: CollectionConfig = {
     {
       type: 'row',
       fields: [
-        {
-          name: 'startDate',
-          type: 'date',
-          required: true,
-          index: true,
-          admin: { date: { pickerAppearance: 'dayOnly', displayFormat: 'd MMM yyyy' } },
-          hooks: { beforeValidate: [normalizeDay] },
-        },
-        {
-          name: 'endDate',
-          type: 'date',
-          required: true,
-          index: true,
-          admin: { date: { pickerAppearance: 'dayOnly', displayFormat: 'd MMM yyyy' } },
-          hooks: { beforeValidate: [normalizeDay] },
-        },
+        dayDateField('startDate', { required: true, index: true }),
+        dayDateField('endDate', { required: true, index: true }),
       ],
     },
     { name: 'notes', type: 'textarea' },
