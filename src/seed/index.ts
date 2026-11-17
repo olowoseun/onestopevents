@@ -5,9 +5,9 @@
  *
  * After seeding it verifies the availability engine end to end. Verification creates temporary
  * probe bookings and briefly edits a bundle and an item (all restored), so it only runs
- * outside production, or when `--verify` is passed explicitly.
+ * outside production, or when `verify` is passed explicitly (`payload run` drops `--flags`).
  *
- * Usage: npm run seed [-- --verify]
+ * Usage: npm run seed [-- verify]
  * Passwords come from SEED_PASSWORD (required in production).
  */
 import { APIError, getPayload, type Payload } from 'payload'
@@ -1294,8 +1294,8 @@ async function seed(): Promise<void> {
 
   // Verification temporarily mutates live data (probe bookings, bundle/item edits), so never
   // run it against production unless explicitly asked to.
-  if (process.env.NODE_ENV === 'production' && !process.argv.includes('--verify')) {
-    payload.logger.info('Skipping verification in production (pass --verify to force it).')
+  if (process.env.NODE_ENV === 'production' && !process.argv.slice(2).includes('verify')) {
+    payload.logger.info('Skipping verification in production (`npm run seed -- verify` forces it).')
     return
   }
   await verifyAvailability(payload)

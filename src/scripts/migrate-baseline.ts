@@ -7,8 +7,12 @@
  * records the migrations as already applied, without running them.
  *
  * Usage (point DATABASE_URL at the target branch first):
- *   npm run migrate:baseline            # dry run: reports what it would do
- *   npm run migrate:baseline -- --apply # records the migrations
+ *   npm run migrate:baseline           # dry run: reports what it would do
+ *   npm run migrate:baseline -- apply  # records the migrations
+ * (`payload run` drops `--flags`, so the switch is the positional word `apply`.)
+ *
+ * Don't follow up with `payload migrate` on a dev-push database: it sees the dev-push marker
+ * and prompts to run migrations with data loss. Use `payload migrate:status` to confirm.
  *
  * Safety:
  * - Refuses an empty database (run `npm run migrate` there instead).
@@ -31,7 +35,7 @@ async function baseline(): Promise<void> {
   if (process.env.NODE_ENV === 'production') {
     throw new Error('Unset NODE_ENV=production: it would run prodMigrations while connecting.')
   }
-  const apply = process.argv.includes('--apply')
+  const apply = process.argv.slice(2).includes('apply')
 
   const payload = await getPayload({ config })
   const adapter = payload.db as unknown as PostgresAdapter
@@ -70,13 +74,13 @@ async function baseline(): Promise<void> {
   payload.logger.info(
     `${apply ? 'Recording' : 'Would record'} ${pending.length} migration(s) as applied (batch 1):\n${pending
       .map((m) => `  - ${m.name}`)
-      .join('\n')}${apply ? '' : '\nRe-run with --apply to write.'}`,
+      .join('\n')}${apply ? '' : '\nRe-run with `npm run migrate:baseline -- apply` to write.'}`,
   )
   if (!apply) return
   for (const m of pending) {
     await payload.create({ collection: 'payload-migrations', data: { name: m.name, batch: 1 } })
   }
-  payload.logger.info('Baseline complete. `npm run migrate` will now only run newer migrations.')
+  payload.logger.info('Baseline complete. Production boots will now only apply newer migrations; check with `payload migrate:status`.')
 }
 
 try {
