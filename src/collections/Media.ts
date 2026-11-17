@@ -1,9 +1,17 @@
 import type { CollectionConfig } from 'payload'
 
+import { anyone, isAuthenticated } from '@/access/roles'
+
 export const Media: CollectionConfig = {
   slug: 'media',
+  admin: {
+    useAsTitle: 'alt',
+  },
   access: {
-    read: () => true,
+    read: anyone,
+    create: isAuthenticated,
+    update: isAuthenticated,
+    delete: isAuthenticated,
   },
   fields: [
     {
@@ -12,5 +20,7 @@ export const Media: CollectionConfig = {
       required: true,
     },
   ],
-  upload: true,
+  upload: {
+    mimeTypes: ['image/*'],
+  },
 }
