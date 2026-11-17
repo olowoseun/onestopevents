@@ -1,0 +1,295 @@
+import type { Access, CollectionConfig } from 'payload'
+
+import { hasRole, isAuthenticated, isSalesOrAdmin, salesOrAdminWriteOnly } from '@/access/roles'
+import { dayDateField } from '@/fields/day-date'
+import { integerValidate } from '@/fields/integer'
+import type { Booking } from '@/payload-types'
+import {
+  applyPricing,
+  assertStatusTransition,
+  assertValidDates,
+  computeBlockedDates,
+  generateBookingNumber,
+  needsAvailabilityCheck,
+  validateBookingAvailability,
+} from '@/services/bookings'
+
+/**
+ * Row-level update access:
+ * - super_admin: any booking
+ * - sales_agent: bookings currently in `quote` or `confirmed`
+ * - warehouse_manager: bookings currently `confirmed` or `dispatched` (to move them along)
+ * Allowed status transitions are enforced in `assertStatusTransition`.
+ */
+const canUpdateBooking: Access = ({ req: { user } }) => {
+  if (hasRole(user, 'super_admin')) return true
+  if (hasRole(user, 'sales_agent')) return { status: { in: ['quote', 'confirmed'] } }
+  if (hasRole(user, 'warehouse_manager')) return { status: { in: ['confirmed', 'dispatched'] } }
+  return false
+}
+
+/** super_admin may hard-delete any booking; sales agents may delete quotes only. */
+const canDeleteBooking: Access = ({ req: { user } }) => {
+  if (hasRole(user, 'super_admin')) return true
+  if (hasRole(user, 'sales_agent')) return { status: { equals: 'quote' } }
+  return false
+}
+
+/** Computed by hooks; always set before validation, so skip client-side "required" checks. */
+const computedRequired = { required: true, validate: () => true as const }
+
+export const Bookings: CollectionConfig = {
+  slug: 'bookings',
+  admin: {
+    useAsTitle: 'bookingNumber',
+    defaultColumns: [
+      'bookingNumber',
+      'customer',
+      'status',
+      'eventStartDate',
+      'eventEndDate',
+      'totalAmount',
+    ],
+    group: 'Sales',
+  },
+  access: {
+    read: isAuthenticated,
+    create: isSalesOrAdmin,
+    update: canUpdateBooking,
+    delete: canDeleteBooking,
+  },
+  hooks: {
+    beforeValidate: [
+      async ({ data, operation, originalDoc, req }) => {
+        if (!data) return data
+        const original = operation === 'update' ? (originalDoc as Booking | undefined) : undefined
+        let next: Partial<Booking> = { ...data }
+
+        assertStatusTransition({
+          user: req.user,
+          operation: operation === 'create' ? 'create' : 'update',
+          from: original?.status,
+          to: next.status ?? 'quote',
+        })
+
+        const blocked = computeBlockedDates(next, original)
+        if (blocked) next = { ...next, ...blocked }
+        assertValidDates(next)
+
+        next = await applyPricing(next, original, req)
+        return next
+      },
+    ],
+    beforeChange: [
+      async ({ data, operation, originalDoc, req }) => {
+        const original = operation === 'update' ? (originalDoc as Booking | undefined) : undefined
+
+        // Booking numbers are server-assigned once and never change (client values ignored).
+        // Generated here, the last step before the insert, so its lock is held briefly.
+        if (operation === 'create') {
+          data.bookingNumber = await generateBookingNumber(req.payload, req)
+          if (!data.assignedAgent && req.user) data.assignedAgent = req.user.id
+        } else if (original?.bookingNumber) {
+          data.bookingNumber = original.bookingNumber
+        }
+
+        if (needsAvailabilityCheck(data, original)) {
+          // Locks the booked items + checks stock inside this write's transaction.
+          await validateBookingAvailability(req.payload, data, {
+            req,
+            excludeBookingId: original?.id,
+          })
+        }
+        return data
+      },
+    ],
+  },
+  fields: [
+    {
+      name: 'bookingNumber',
+      type: 'text',
+      unique: true,
+      index: true,
+      // Cleared on duplicate (returning undefined would keep the copied value); a new number
+      // is always assigned on create anyway.
+      hooks: { beforeDuplicate: [() => null] },
+      admin: { readOnly: true, position: 'sidebar', description: 'Assigned automatically.' },
+    },
+    {
+      name: 'status',
+      type: 'select',
+      required: true,
+      defaultValue: 'quote',
+      index: true,
+      options: [
+        { label: 'Quote', value: 'quote' },
+        { label: 'Confirmed', value: 'confirmed' },
+        { label: 'Dispatched', value: 'dispatched' },
+        { label: 'Returned', value: 'returned' },
+        { label: 'Cancelled', value: 'cancelled' },
+      ],
+      // A duplicated booking always starts as a fresh quote.
+      hooks: { beforeDuplicate: [() => 'quote'] },
+      admin: { position: 'sidebar' },
+    },
+    {
+      name: 'assignedAgent',
+      type: 'relationship',
+      relationTo: 'users',
+      access: salesOrAdminWriteOnly,
+      admin: { position: 'sidebar', description: 'Defaults to the staff member who created it.' },
+    },
+    {
+      name: 'customer',
+      type: 'relationship',
+      relationTo: 'customers',
+      required: true,
+      index: true,
+      access: salesOrAdminWriteOnly,
+    },
+    {
+      type: 'row',
+      fields: [
+        dayDateField('eventStartDate', { required: true, access: salesOrAdminWriteOnly }),
+        dayDateField('eventEndDate', { required: true, access: salesOrAdminWriteOnly }),
+      ],
+    },
+    {
+      type: 'row',
+      fields: [
+        dayDateField('blockedStartDate', {
+          ...computedRequired,
+          index: true,
+          access: salesOrAdminWriteOnly,
+          admin: { description: 'Defaults to 1 day before the event (transit). Edit to override.' },
+        }),
+        dayDateField('blockedEndDate', {
+          ...computedRequired,
+          index: true,
+          access: salesOrAdminWriteOnly,
+          admin: { description: 'Defaults to 1 day after the event (cleaning). Edit to override.' },
+        }),
+      ],
+    },
+    { name: 'deliveryAddress', type: 'textarea', access: salesOrAdminWriteOnly },
+    {
+      name: 'lineItems',
+      type: 'array',
+      required: true,
+      minRows: 1,
+      access: salesOrAdminWriteOnly,
+      labels: { singular: 'Line Item', plural: 'Line Items' },
+      fields: [
+        {
+          type: 'row',
+          fields: [
+            {
+              name: 'lineType',
+              type: 'select',
+              required: true,
+              defaultValue: 'item',
+              options: [
+                { label: 'Item', value: 'item' },
+                { label: 'Bundle', value: 'bundle' },
+              ],
+            },
+            {
+              name: 'item',
+              type: 'relationship',
+              relationTo: 'items',
+              admin: { condition: (_, siblingData) => siblingData?.lineType !== 'bundle' },
+            },
+            {
+              name: 'bundle',
+              type: 'relationship',
+              relationTo: 'bundles',
+              admin: { condition: (_, siblingData) => siblingData?.lineType === 'bundle' },
+            },
+            {
+              name: 'quantity',
+              type: 'number',
+              required: true,
+              min: 1,
+              validate: integerValidate,
+            },
+          ],
+        },
+        {
+          type: 'row',
+          fields: [
+            {
+              name: 'unitPriceSnapshot',
+              type: 'number',
+              min: 0,
+              admin: {
+                readOnly: true,
+                description: 'Daily rate captured when the line was added.',
+              },
+            },
+            {
+              name: 'lineTotal',
+              type: 'number',
+              min: 0,
+              admin: { readOnly: true, description: 'Quantity × unit price × rental days.' },
+            },
+          ],
+        },
+        {
+          // Bundle contents captured when the line was added, so later bundle edits never
+          // change what an existing booking reserves. Always set server-side.
+          name: 'bundleComponentsSnapshot',
+          type: 'array',
+          labels: { singular: 'Component', plural: 'Bundle Contents (snapshot)' },
+          admin: {
+            readOnly: true,
+            initCollapsed: true,
+            condition: (_, siblingData) => siblingData?.lineType === 'bundle',
+          },
+          fields: [
+            {
+              type: 'row',
+              fields: [
+                { name: 'item', type: 'relationship', relationTo: 'items', required: true },
+                {
+                  name: 'quantityPerBundle',
+                  type: 'number',
+                  required: true,
+                  min: 1,
+                  validate: integerValidate,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      type: 'row',
+      fields: [
+        { name: 'subtotal', type: 'number', min: 0, admin: { readOnly: true } },
+        {
+          name: 'securityDeposit',
+          type: 'number',
+          min: 0,
+          defaultValue: 0,
+          access: salesOrAdminWriteOnly,
+        },
+        { name: 'totalAmount', type: 'number', min: 0, admin: { readOnly: true } },
+      ],
+    },
+    { name: 'notes', type: 'textarea' },
+    {
+      // Idempotency key for the seed script. Requests that enforce access can only set it on
+      // create without a user and can never change it; trusted server code using
+      // `overrideAccess: true` (the Local API default) bypasses field access and can.
+      name: 'seedKey',
+      type: 'text',
+      unique: true,
+      index: true,
+      access: { create: ({ req }) => !req.user, update: () => false },
+      // Must be cleared on duplicate: it's unique.
+      hooks: { beforeDuplicate: [() => null] },
+      admin: { hidden: true },
+    },
+  ],
+}

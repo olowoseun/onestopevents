@@ -49,3 +49,6 @@ export const daysInRange = (start: string, end: string): number =>
   Math.round(
     (Date.parse(`${toDay(end)}T00:00:00Z`) - Date.parse(`${toDay(start)}T00:00:00Z`)) / 86_400_000,
   ) + 1
+
+/** Signed whole-day difference `to − from` (same day = 0). */
+export const diffDays = (from: string, to: string): number => daysInRange(from, to) - 1

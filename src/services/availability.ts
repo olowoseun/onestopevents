@@ -8,21 +8,23 @@
  * `dayOnly` picker which stores days as 12:00 UTC.
  *
  * Queries run as raw parameterized SQL through Payload's Drizzle instance. Pass `req` to run
- * inside the request's transaction (required for the quote → confirmed check in M3).
+ * inside the request's transaction (required when validating a booking confirmation, see
+ * `src/services/bookings.ts`).
  *
- * ── Bookings contract (Milestone 3) ────────────────────────────────────────────────────────
- * Reservations are read from these tables once they exist; until then they count as 0.
- * Build M3 to match and nothing here needs rewriting:
- *   bookings       (collection `bookings`):      id, status, blocked_start_date, blocked_end_date
- *   booking_lines  (collection `booking-lines`): booking_id → bookings, item_id → items (nullable),
- *                                                bundle_id → bundles (nullable), quantity
- * Bundle lines are exploded using the bundle's current `bundleItems` (bundles_bundle_items).
+ * Availability over a range is limited by the busiest single day in it: bookings that never
+ * overlap each other don't add up.
+ *
+ * Reservations come from `bookings` + its `lineItems` array table `bookings_line_items`
+ * (_parent_id, line_type, item_id, bundle_id, quantity). Bundle lines are exploded using the
+ * contents snapshotted on the line (`bookings_line_items_bundle_components_snapshot`), or the
+ * bundle's current `bundleItems` for lines saved before snapshots existed.
  */
-import { getPayload, type Payload, type PayloadRequest } from 'payload'
-import { sql, type PostgresAdapter } from '@payloadcms/db-postgres'
+import { APIError, getPayload, type Payload, type PayloadRequest } from 'payload'
+import { sql } from '@payloadcms/db-postgres'
 
 import config from '@payload-config'
-import { toDayRange } from '@/lib/dates'
+import { daysInRange, toDayRange } from '@/lib/dates'
+import { getDb, type Db } from '@/lib/db'
 import type { Bundle, Category, Item } from '@/payload-types'
 
 export type ItemId = Item['id']
@@ -36,9 +38,13 @@ export type ItemAvailability = {
   name: string
   categoryId: Category['id']
   totalOwned: number
+  /** Units reserved on the peak day (the day with the highest reserved + maintenance). */
   reservedQty: number
+  /** Units in maintenance on the peak day. */
   maintenanceQty: number
-  /** Clamped at 0. */
+  /** Busiest day in the range, or null when the item has no usage in it. */
+  peakDate: string | null
+  /** totalOwned minus peak-day usage, clamped at 0. */
   availableQty: number
   /** True when reservations + maintenance exceed stock (raw availability < 0). */
   isOverAllocated: boolean
@@ -79,22 +85,16 @@ export type AvailabilityOptions = {
   payload?: Payload
   /** Run queries inside this request's DB transaction, if one is active. */
   req?: PayloadRequest
+  /** Ignore this booking's own reservations (when re-validating an existing booking). */
+  excludeBookingId?: number
 }
 
 /* ───────────────────────────── internals ───────────────────────────── */
 
-type Db = Pick<PostgresAdapter['drizzle'], 'execute'>
 type Row = Record<string, unknown>
 
-const resolveDb = async ({ payload, req }: AvailabilityOptions = {}): Promise<Db> => {
-  const instance = payload ?? req?.payload ?? (await getPayload({ config }))
-  const adapter = instance.db as unknown as PostgresAdapter
-  if (req?.transactionID) {
-    const session = adapter.sessions[await req.transactionID]
-    if (session) return session.db
-  }
-  return adapter.drizzle
-}
+const resolveDb = async ({ payload, req }: AvailabilityOptions = {}): Promise<Db> =>
+  getDb(payload ?? req?.payload ?? (await getPayload({ config })), req)
 
 const rows = async (db: Db, query: ReturnType<typeof sql>): Promise<Row[]> => {
   const result = await db.execute(query)
@@ -108,69 +108,101 @@ const num = (value: unknown): number => {
 
 const str = (value: unknown): string => (value == null ? '' : String(value))
 
-/** Item id → quantity map from rows of `{ item_id, qty }`. */
-const toQtyMap = (result: Row[]): Map<ItemId, number> =>
-  new Map(result.map((r) => [num(r.item_id), num(r.qty)]))
+/** Bundle contents captured on each booking line (see `bundleComponentsSnapshot`). */
+const SNAPSHOT_TABLE = sql.identifier('bookings_line_items_bundle_components_snapshot')
 
-const getMaintenanceHoldbacks = async (db: Db, start: string, end: string) =>
-  toQtyMap(
-    await rows(
-      db,
-      sql`
-        SELECT m.item_id, SUM(m.quantity)::int AS qty
-        FROM item_maintenance m
-        WHERE COALESCE(m.is_resolved, false) = false
-          AND (m.start_date AT TIME ZONE 'UTC')::date <= ${end}::date
-          AND (m.end_date   AT TIME ZONE 'UTC')::date >= ${start}::date
-        GROUP BY m.item_id
-      `,
-    ),
-  )
+/** Longest range the public availability API accepts (one generated row per day). */
+export const MAX_RANGE_DAYS = 366
 
-const bookingTablesExist = async (db: Db): Promise<boolean> => {
-  const [row] = await rows(
-    db,
-    sql`SELECT to_regclass('public.bookings') IS NOT NULL
-          AND to_regclass('public.booking_lines') IS NOT NULL AS ok`,
-  )
-  return row?.ok === true
-}
+type PeakUsage = { reserved: number; maintenance: number; peakDate: string }
 
-const getActiveReservations = async (db: Db, start: string, end: string) => {
-  // Graceful pre-M3 behaviour: no bookings tables yet → nothing reserved.
-  if (!(await bookingTablesExist(db))) return new Map<ItemId, number>()
-
+/**
+ * Per-item usage on its busiest day in `[start, end]`.
+ *
+ * Usage on a day = units reserved by confirmed/dispatched bookings whose blocked window covers
+ * that day + unresolved maintenance covering that day. Bookings that never overlap each other
+ * are therefore not double-counted. Bundle lines are exploded with the contents snapshotted
+ * on the line, falling back to the bundle's current contents for lines without a snapshot.
+ */
+const getPeakUsage = async (
+  db: Db,
+  start: string,
+  end: string,
+  options: { excludeBookingId?: number; itemIds?: ItemId[] } = {},
+): Promise<Map<ItemId, PeakUsage>> => {
+  const { excludeBookingId, itemIds } = options
+  if (itemIds && itemIds.length === 0) return new Map()
   const statuses = sql.join(
     RESERVING_STATUSES.map((s) => sql`${s}`),
     sql`, `,
   )
-  return toQtyMap(
-    await rows(
-      db,
-      sql`
-        WITH active_lines AS (
-          SELECT bl.item_id, bl.bundle_id, bl.quantity
-          FROM booking_lines bl
-          JOIN bookings b ON b.id = bl.booking_id
-          WHERE b.status::text IN (${statuses})
-            AND (b.blocked_start_date AT TIME ZONE 'UTC')::date <= ${end}::date
-            AND (b.blocked_end_date   AT TIME ZONE 'UTC')::date >= ${start}::date
-        ),
-        demand AS (
-          SELECT al.item_id, al.quantity AS qty
-          FROM active_lines al
-          WHERE al.item_id IS NOT NULL
-          UNION ALL
-          SELECT bi.item_id, al.quantity * bi.quantity_per_bundle AS qty
-          FROM active_lines al
-          JOIN bundles_bundle_items bi ON bi._parent_id = al.bundle_id
-          WHERE al.bundle_id IS NOT NULL
-        )
-        SELECT item_id, SUM(qty)::int AS qty
-        FROM demand
-        GROUP BY item_id
-      `,
-    ),
+  const exclude = excludeBookingId === undefined ? sql`` : sql`AND b.id <> ${excludeBookingId}`
+  const onlyItems = itemIds
+    ? sql`WHERE u.item_id IN (${sql.join(
+        itemIds.map((id) => sql`${id}`),
+        sql`, `,
+      )})`
+    : sql``
+
+  const result = await rows(
+    db,
+    sql`
+      WITH days AS (
+        SELECT d::date AS day
+        FROM generate_series(${start}::date, ${end}::date, interval '1 day') AS d
+      ),
+      active_lines AS (
+        SELECT li.id AS line_id, li.line_type, li.item_id, li.bundle_id, li.quantity,
+               (b.blocked_start_date AT TIME ZONE 'UTC')::date AS s,
+               (b.blocked_end_date   AT TIME ZONE 'UTC')::date AS e
+        FROM bookings_line_items li
+        JOIN bookings b ON b.id = li._parent_id
+        WHERE b.status::text IN (${statuses})
+          AND (b.blocked_start_date AT TIME ZONE 'UTC')::date <= ${end}::date
+          AND (b.blocked_end_date   AT TIME ZONE 'UTC')::date >= ${start}::date
+          ${exclude}
+      ),
+      usage AS (
+        SELECT al.item_id, al.quantity AS res, 0 AS mnt, al.s, al.e
+        FROM active_lines al
+        WHERE al.line_type::text = 'item' AND al.item_id IS NOT NULL
+        UNION ALL
+        SELECT cs.item_id, al.quantity * cs.quantity_per_bundle, 0, al.s, al.e
+        FROM active_lines al
+        JOIN ${SNAPSHOT_TABLE} cs ON cs._parent_id = al.line_id
+        WHERE al.line_type::text = 'bundle'
+        UNION ALL
+        SELECT bi.item_id, al.quantity * bi.quantity_per_bundle, 0, al.s, al.e
+        FROM active_lines al
+        JOIN bundles_bundle_items bi ON bi._parent_id = al.bundle_id
+        WHERE al.line_type::text = 'bundle'
+          AND NOT EXISTS (SELECT 1 FROM ${SNAPSHOT_TABLE} cs WHERE cs._parent_id = al.line_id)
+        UNION ALL
+        SELECT m.item_id, 0, m.quantity,
+               (m.start_date AT TIME ZONE 'UTC')::date,
+               (m.end_date   AT TIME ZONE 'UTC')::date
+        FROM item_maintenance m
+        WHERE COALESCE(m.is_resolved, false) = false
+          AND (m.start_date AT TIME ZONE 'UTC')::date <= ${end}::date
+          AND (m.end_date   AT TIME ZONE 'UTC')::date >= ${start}::date
+      ),
+      daily AS (
+        SELECT d.day, u.item_id, SUM(u.res)::int AS res, SUM(u.mnt)::int AS mnt
+        FROM usage u
+        JOIN days d ON u.s <= d.day AND u.e >= d.day
+        ${onlyItems}
+        GROUP BY d.day, u.item_id
+      )
+      SELECT DISTINCT ON (item_id) item_id, to_char(day, 'YYYY-MM-DD') AS day, res, mnt
+      FROM daily
+      ORDER BY item_id, res + mnt DESC, day
+    `,
+  )
+  return new Map(
+    result.map((r) => [
+      num(r.item_id),
+      { reserved: num(r.res), maintenance: num(r.mnt), peakDate: str(r.day) },
+    ]),
   )
 }
 
@@ -213,7 +245,10 @@ const getBundleComponents = async (
 }
 
 /** Names for items missing from the live inventory (archived or deleted). */
-const getItemNames = async (db: Db, ids: ItemId[]): Promise<Map<ItemId, { sku: string; name: string }>> => {
+const getItemNames = async (
+  db: Db,
+  ids: ItemId[],
+): Promise<Map<ItemId, { sku: string; name: string }>> => {
   if (ids.length === 0) return new Map()
   const result = await rows(
     db,
@@ -227,8 +262,34 @@ const getItemNames = async (db: Db, ids: ItemId[]): Promise<Map<ItemId, { sku: s
 
 /* ───────────────────────────── public API ───────────────────────────── */
 
-/** Per-item availability across the inclusive day range `[startDate, endDate]`. */
+/** Item ids currently contained in the given bundles. */
+export async function getBundleItemIds(
+  bundleIds: BundleId[],
+  options?: AvailabilityOptions,
+): Promise<ItemId[]> {
+  if (bundleIds.length === 0) return []
+  const components = await getBundleComponents(await resolveDb(options), { ids: bundleIds })
+  return [...new Set(components.flatMap((c) => (c.itemId == null ? [] : [c.itemId])))]
+}
+
+/**
+ * Per-item availability across the inclusive day range `[startDate, endDate]`.
+ * Ranges are capped at 366 days (one generated row per day); internal booking validation
+ * uses `computeInventory` directly, so a booking's own window is never rejected by the cap.
+ */
 export async function getAvailableInventory(
+  startDate: string,
+  endDate: string,
+  options?: AvailabilityOptions,
+): Promise<ItemAvailability[]> {
+  const { start, end } = toDayRange(startDate, endDate)
+  if (daysInRange(start, end) > MAX_RANGE_DAYS) {
+    throw new RangeError(`Availability ranges are limited to ${MAX_RANGE_DAYS} days.`)
+  }
+  return computeInventory(start, end, options)
+}
+
+async function computeInventory(
   startDate: string,
   endDate: string,
   options?: AvailabilityOptions,
@@ -236,7 +297,7 @@ export async function getAvailableInventory(
   const { start, end } = toDayRange(startDate, endDate)
   const db = await resolveDb(options)
 
-  const [itemRows, maintenance, reservations] = await Promise.all([
+  const [itemRows, usage] = await Promise.all([
     rows(
       db,
       sql`
@@ -246,15 +307,15 @@ export async function getAvailableInventory(
         ORDER BY name
       `,
     ),
-    getMaintenanceHoldbacks(db, start, end),
-    getActiveReservations(db, start, end),
+    getPeakUsage(db, start, end, { excludeBookingId: options?.excludeBookingId }),
   ])
 
   return itemRows.map((r) => {
     const itemId = num(r.id)
     const totalOwned = num(r.total_owned)
-    const reservedQty = reservations.get(itemId) ?? 0
-    const maintenanceQty = maintenance.get(itemId) ?? 0
+    const peak = usage.get(itemId)
+    const reservedQty = peak?.reserved ?? 0
+    const maintenanceQty = peak?.maintenance ?? 0
     const raw = totalOwned - reservedQty - maintenanceQty
     return {
       itemId,
@@ -264,6 +325,7 @@ export async function getAvailableInventory(
       totalOwned,
       reservedQty,
       maintenanceQty,
+      peakDate: peak?.peakDate ?? null,
       availableQty: Math.max(0, raw),
       isOverAllocated: raw < 0,
       overAllocatedBy: Math.max(0, -raw),
@@ -287,7 +349,9 @@ export async function getAvailableBundles(
   const byItem = new Map(stock.map((i) => [i.itemId, i]))
 
   const missingIds = [
-    ...new Set(components.flatMap((c) => (c.itemId != null && !byItem.has(c.itemId) ? [c.itemId] : []))),
+    ...new Set(
+      components.flatMap((c) => (c.itemId != null && !byItem.has(c.itemId) ? [c.itemId] : [])),
+    ),
   ]
   const missingNames = await getItemNames(db, missingIds)
 
@@ -356,7 +420,7 @@ export async function checkItemsAvailability(
     ...new Set(requestedItems.flatMap((l) => (l.bundleId != null ? [l.bundleId] : []))),
   ]
   const [inventory, components] = await Promise.all([
-    getAvailableInventory(startDate, endDate, options),
+    computeInventory(startDate, endDate, options),
     bundleIds.length > 0 ? getBundleComponents(db, { ids: bundleIds }) : Promise.resolve([]),
   ])
 
@@ -400,4 +464,46 @@ export async function checkItemsAvailability(
   }
 
   return { isAvailable: shortfalls.length === 0, shortfalls }
+}
+
+/**
+ * Throws a 409 if any of `itemIds` would be over-allocated on any day in `[start, end]`, i.e.
+ * reserved + maintenance on that day exceeds `totalOwned`. Reads through `req`'s transaction,
+ * so it sees the caller's own uncommitted write (call it after the write, under `lockItems`).
+ */
+export async function assertNoOverAllocation(
+  payload: Payload,
+  req: PayloadRequest,
+  itemIds: ItemId[],
+  startDate: string,
+  endDate: string,
+): Promise<void> {
+  const { start, end } = toDayRange(startDate, endDate)
+  const db = await resolveDb({ payload, req })
+  const ids = [...new Set(itemIds)]
+  const usage = await getPeakUsage(db, start, end, { itemIds: ids })
+  if (usage.size === 0) return
+  const items = await rows(
+    db,
+    sql`SELECT id, name, total_owned FROM items WHERE id IN (${sql.join(
+      ids.map((id) => sql`${id}`),
+      sql`, `,
+    )})`,
+  )
+  const problems = items.flatMap((r) => {
+    const peak = usage.get(num(r.id))
+    const owned = num(r.total_owned)
+    if (!peak || peak.reserved + peak.maintenance <= owned) return []
+    return [
+      `${str(r.name)} would be over-allocated on ${peak.peakDate}: ${peak.reserved} reserved by confirmed bookings + ${peak.maintenance} in maintenance = ${peak.reserved + peak.maintenance}, but only ${owned} owned`,
+    ]
+  })
+  if (problems.length > 0) {
+    throw new APIError(
+      `${problems.join('; ')}. Move or cancel bookings first.`,
+      409,
+      undefined,
+      true,
+    )
+  }
 }

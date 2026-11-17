@@ -1,6 +1,8 @@
 import type { Access, CollectionConfig } from 'payload'
 
 import { hasRole, isSuperAdmin, ROLES, superAdminWriteOnly } from '@/access/roles'
+import { integerValidate } from '@/fields/integer'
+import { assertBundleDeletable } from '@/services/inventory'
 
 /** Staff see everything; the public only sees active bundles. */
 const staffOrActive: Access = ({ req: { user } }) => {
@@ -11,6 +13,8 @@ const staffOrActive: Access = ({ req: { user } }) => {
 /**
  * Bundles hold no independent stock. Availability is bottlenecked by the lowest
  * available / quantityPerBundle ratio across `bundleItems` (CLAUDE.md, Core Domain Rule 4).
+ * Booking lines snapshot a bundle's contents, so editing `bundleItems` never changes what
+ * existing bookings reserve.
  */
 export const Bundles: CollectionConfig = {
   slug: 'bundles',
@@ -24,6 +28,10 @@ export const Bundles: CollectionConfig = {
     create: isSuperAdmin,
     update: isSuperAdmin,
     delete: isSuperAdmin,
+  },
+  hooks: {
+    // Booking lines reference bundles ON DELETE SET NULL: refuse instead of breaking them.
+    beforeDelete: [({ id, req }) => assertBundleDeletable(req, Number(id))],
   },
   fields: [
     {
@@ -52,7 +60,13 @@ export const Bundles: CollectionConfig = {
           type: 'row',
           fields: [
             { name: 'item', type: 'relationship', relationTo: 'items', required: true },
-            { name: 'quantityPerBundle', type: 'number', required: true, min: 1 },
+            {
+              name: 'quantityPerBundle',
+              type: 'number',
+              required: true,
+              min: 1,
+              validate: integerValidate,
+            },
           ],
         },
       ],
