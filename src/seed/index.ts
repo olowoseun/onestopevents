@@ -9,9 +9,11 @@
 import { getPayload, type Payload } from 'payload'
 
 import config from '@payload-config'
-import type { Category, Item } from '@/payload-types'
+import type { Category, Item, ItemMaintenance } from '@/payload-types'
 import type { Role } from '@/access/roles'
 import { slugify } from '@/collections/Categories'
+import { addDays, toDay, toDayNoonISO } from '@/lib/dates'
+import { getAvailableBundles, getAvailableInventory } from '@/services/availability'
 
 type SeedUser = { email: string; fullName: string; role: Role }
 type SeedCategory = { name: string; description: string }
@@ -334,6 +336,145 @@ async function seedBundles(payload: Payload, itemIds: Map<string, Item['id']>): 
   return counts
 }
 
+/** Monday–Sunday of next week (UTC calendar days). */
+const nextWeek = (): { start: string; end: string } => {
+  const today = toDay(new Date())
+  const dow = new Date(`${today}T00:00:00Z`).getUTCDay() // 0 = Sun
+  const start = addDays(today, ((8 - dow) % 7) || 7)
+  return { start, end: addDays(start, 6) }
+}
+
+type SeedMaintenance = {
+  sku: string
+  quantity: number
+  reason: ItemMaintenance['reason']
+  notes: string
+  /** Offset in days from next Monday, inclusive. */
+  fromDay: number
+  toDay: number
+}
+
+const maintenance: SeedMaintenance[] = [
+  {
+    sku: 'CHR-CHV-GLD',
+    quantity: 5,
+    reason: 'repair',
+    notes: 'Seed: 5 chairs with cracked legs out at the repair shop for the week.',
+    fromDay: 0,
+    toDay: 6,
+  },
+  {
+    sku: 'CAN-MAR-2040',
+    quantity: 1,
+    reason: 'cleaning',
+    notes: 'Seed: deep clean and dry-out after a muddy outdoor wedding.',
+    fromDay: 0,
+    toDay: 2,
+  },
+]
+
+async function seedMaintenance(
+  payload: Payload,
+  itemIds: Map<string, Item['id']>,
+): Promise<Counts> {
+  const counts = tally()
+  const { start } = nextWeek()
+  const reporter = (
+    await payload.find({
+      collection: 'users',
+      where: { email: { equals: 'warehouse@rental.test' } },
+      limit: 1,
+      depth: 0,
+    })
+  ).docs[0]
+
+  for (const record of maintenance) {
+    const item = itemIds.get(record.sku)
+    if (item === undefined) throw new Error(`Unknown item SKU "${record.sku}" in maintenance seed`)
+
+    // Idempotency key: item + reason + notes (dates are relative, so they can't be the key).
+    const { totalDocs } = await payload.count({
+      collection: 'item-maintenance',
+      where: {
+        and: [
+          { item: { equals: item } },
+          { reason: { equals: record.reason } },
+          { notes: { equals: record.notes } },
+        ],
+      },
+    })
+    if (totalDocs > 0) {
+      counts.skipped++
+      continue
+    }
+    await payload.create({
+      collection: 'item-maintenance',
+      data: {
+        item,
+        quantity: record.quantity,
+        reason: record.reason,
+        notes: record.notes,
+        startDate: toDayNoonISO(addDays(start, record.fromDay)),
+        endDate: toDayNoonISO(addDays(start, record.toDay)),
+        reportedBy: reporter?.id,
+      },
+    })
+    counts.created++
+  }
+  return counts
+}
+
+/**
+ * Prints next week's availability and cross-checks the SQL engine's maintenance deductions
+ * against an independent calculation via the Payload Local API.
+ */
+async function verifyAvailability(payload: Payload): Promise<void> {
+  const { start, end } = nextWeek()
+  const inventory = await getAvailableInventory(start, end, { payload })
+  const bundleStock = await getAvailableBundles(start, end, { payload }, inventory)
+
+  const holdbacks = await payload.find({
+    collection: 'item-maintenance',
+    where: {
+      and: [
+        { isResolved: { not_equals: true } },
+        { startDate: { less_than_equal: `${end}T23:59:59.999Z` } },
+        { endDate: { greater_than_equal: `${start}T00:00:00.000Z` } },
+      ],
+    },
+    depth: 0,
+    pagination: false,
+  })
+  const expected = new Map<Item['id'], number>()
+  for (const m of holdbacks.docs) {
+    const id = typeof m.item === 'object' ? m.item.id : m.item
+    expected.set(id, (expected.get(id) ?? 0) + m.quantity)
+  }
+  const mismatches = inventory.filter((i) => i.maintenanceQty !== (expected.get(i.itemId) ?? 0))
+
+  const pad = (v: string | number, n: number) => String(v).padStart(n)
+  const lines = [
+    `Availability for next week (${start} → ${end}):`,
+    `  ${'SKU'.padEnd(14)}${'Item'.padEnd(26)}${pad('Owned', 6)}${pad('Rsvd', 6)}${pad('Maint', 6)}${pad('Avail', 6)}`,
+    ...inventory.map(
+      (i) =>
+        `  ${i.sku.padEnd(14)}${i.name.slice(0, 25).padEnd(26)}${pad(i.totalOwned, 6)}${pad(i.reservedQty, 6)}${pad(i.maintenanceQty, 6)}${pad(i.availableQty, 6)}${i.maintenanceQty ? '  ← maintenance' : ''}${i.isOverAllocated ? '  ⚠ over-allocated' : ''}`,
+    ),
+    '',
+    '  Bundles:',
+    ...bundleStock.map(
+      (b) =>
+        `  ${b.sku.padEnd(14)}${b.name.slice(0, 32).padEnd(33)}${pad(b.availableBundles, 4)} sets  (bottleneck: ${b.bottleneck ? `${b.bottleneck.name} ${b.bottleneck.availableQty}/${b.bottleneck.quantityPerBundle}` : 'n/a'})`,
+    ),
+    '',
+    mismatches.length === 0
+      ? `  ✓ Maintenance deductions match ${holdbacks.totalDocs} unresolved overlapping record(s).`
+      : `  ✗ Maintenance mismatch for: ${mismatches.map((m) => `${m.sku} (engine ${m.maintenanceQty}, expected ${expected.get(m.itemId) ?? 0})`).join(', ')}`,
+  ]
+  payload.logger.info(lines.join('\n'))
+  if (mismatches.length > 0) throw new Error('Availability verification failed.')
+}
+
 async function seed(): Promise<void> {
   const password = process.env.SEED_PASSWORD
   if (!password && process.env.NODE_ENV === 'production') {
@@ -347,6 +488,7 @@ async function seed(): Promise<void> {
   const { counts: categoryCounts, byName } = await seedCategories(payload)
   const { counts: itemCounts, bySku } = await seedItems(payload, byName)
   const bundleCounts = await seedBundles(payload, bySku)
+  const maintenanceCounts = await seedMaintenance(payload, bySku)
 
   const line = (label: string, c: Counts) =>
     `  ${label.padEnd(11)} ${c.created} created, ${c.skipped} already existed`
@@ -357,6 +499,7 @@ async function seed(): Promise<void> {
       line('Categories', categoryCounts),
       line('Items', itemCounts),
       line('Bundles', bundleCounts),
+      line('Maintenance', maintenanceCounts),
       password
         ? ''
         : '  (users created with default password "password123"; set SEED_PASSWORD to override)',
@@ -364,6 +507,8 @@ async function seed(): Promise<void> {
       .filter(Boolean)
       .join('\n'),
   )
+
+  await verifyAvailability(payload)
 }
 
 try {

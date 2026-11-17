@@ -72,6 +72,7 @@ export interface Config {
     categories: Category;
     items: Item;
     bundles: Bundle;
+    'item-maintenance': ItemMaintenance;
     'payload-kv': PayloadKv;
     'payload-locked-documents': PayloadLockedDocument;
     'payload-preferences': PayloadPreference;
@@ -84,6 +85,7 @@ export interface Config {
     categories: CategoriesSelect<false> | CategoriesSelect<true>;
     items: ItemsSelect<false> | ItemsSelect<true>;
     bundles: BundlesSelect<false> | BundlesSelect<true>;
+    'item-maintenance': ItemMaintenanceSelect<false> | ItemMaintenanceSelect<true>;
     'payload-kv': PayloadKvSelect<false> | PayloadKvSelect<true>;
     'payload-locked-documents': PayloadLockedDocumentsSelect<false> | PayloadLockedDocumentsSelect<true>;
     'payload-preferences': PayloadPreferencesSelect<false> | PayloadPreferencesSelect<true>;
@@ -233,6 +235,30 @@ export interface Bundle {
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "item-maintenance".
+ */
+export interface ItemMaintenance {
+  id: number;
+  item: number | Item;
+  quantity: number;
+  reason: 'damaged' | 'cleaning' | 'lost' | 'repair';
+  startDate: string;
+  endDate: string;
+  notes?: string | null;
+  isResolved?: boolean | null;
+  /**
+   * Set automatically when marked resolved.
+   */
+  resolvedAt?: string | null;
+  /**
+   * Set automatically to the user who created the record.
+   */
+  reportedBy?: (number | null) | User;
+  updatedAt: string;
+  createdAt: string;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
  * via the `definition` "payload-kv".
  */
 export interface PayloadKv {
@@ -274,6 +300,10 @@ export interface PayloadLockedDocument {
     | ({
         relationTo: 'bundles';
         value: number | Bundle;
+      } | null)
+    | ({
+        relationTo: 'item-maintenance';
+        value: number | ItemMaintenance;
       } | null);
   globalSlug?: string | null;
   user: {
@@ -408,6 +438,23 @@ export interface BundlesSelect<T extends boolean = true> {
       };
   images?: T;
   isActive?: T;
+  updatedAt?: T;
+  createdAt?: T;
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "item-maintenance_select".
+ */
+export interface ItemMaintenanceSelect<T extends boolean = true> {
+  item?: T;
+  quantity?: T;
+  reason?: T;
+  startDate?: T;
+  endDate?: T;
+  notes?: T;
+  isResolved?: T;
+  resolvedAt?: T;
+  reportedBy?: T;
   updatedAt?: T;
   createdAt?: T;
 }

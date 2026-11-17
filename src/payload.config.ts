@@ -7,6 +7,7 @@ import sharp from 'sharp'
 
 import { Bundles } from './collections/Bundles'
 import { Categories } from './collections/Categories'
+import { ItemMaintenance } from './collections/ItemMaintenance'
 import { Items } from './collections/Items'
 import { Media } from './collections/Media'
 import { Users } from './collections/Users'
@@ -21,7 +22,7 @@ export default buildConfig({
       baseDir: path.resolve(dirname),
     },
   },
-  collections: [Users, Media, Categories, Items, Bundles],
+  collections: [Users, Media, Categories, Items, Bundles, ItemMaintenance],
   editor: lexicalEditor(),
   secret: process.env.PAYLOAD_SECRET || '',
   typescript: {
