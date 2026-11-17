@@ -181,7 +181,10 @@ function matchOriginalLines(
 }
 
 /** True when `original` is the same item/bundle as `line`, so its snapshots still apply. */
-const sameTarget = (line: BookingLine, original: BookingLine | undefined): original is BookingLine =>
+const sameTarget = (
+  line: BookingLine,
+  original: BookingLine | undefined,
+): original is BookingLine =>
   original !== undefined &&
   original.lineType === line.lineType &&
   lineTargetId(original) === lineTargetId(line)
@@ -253,28 +256,27 @@ export async function applyPricing(
       needItems.add(id)
     }
   })
-  const [items, bundles] = await Promise.all([
-    needItems.size
-      ? req.payload.find({
-          collection: 'items',
-          where: { id: { in: [...needItems] } },
-          depth: 0,
-          pagination: false,
-          select: { name: true, dailyRate: true, isArchived: true },
-          req,
-        })
-      : null,
-    needBundles.size
-      ? req.payload.find({
-          collection: 'bundles',
-          where: { id: { in: [...needBundles] } },
-          depth: 0,
-          pagination: false,
-          select: { name: true, bundleDailyRate: true, isActive: true, bundleItems: true },
-          req,
-        })
-      : null,
-  ])
+  // Sequential: both finds share the write's transaction connection.
+  const items = needItems.size
+    ? await req.payload.find({
+        collection: 'items',
+        where: { id: { in: [...needItems] } },
+        depth: 0,
+        pagination: false,
+        select: { name: true, dailyRate: true, isArchived: true },
+        req,
+      })
+    : null
+  const bundles = needBundles.size
+    ? await req.payload.find({
+        collection: 'bundles',
+        where: { id: { in: [...needBundles] } },
+        depth: 0,
+        pagination: false,
+        select: { name: true, bundleDailyRate: true, isActive: true, bundleItems: true },
+        req,
+      })
+    : null
   const itemById = new Map(items?.docs.map((d) => [d.id, d]) ?? [])
   const bundleById = new Map(bundles?.docs.map((d) => [d.id, d]) ?? [])
 
@@ -316,7 +318,8 @@ export async function applyPricing(
     if (unitPriceSnapshot === undefined) {
       const item = itemById.get(id)
       if (!item) return fail('The selected item no longer exists.')
-      if (item.isArchived) return fail(`"${item.name}" is archived and can't be added to a booking.`)
+      if (item.isArchived)
+        return fail(`"${item.name}" is archived and can't be added to a booking.`)
       unitPriceSnapshot = item.dailyRate
     }
     return {

@@ -37,7 +37,8 @@ export const itemStockReduced = (
 export const itemArchived = (
   data: Partial<Item>,
   originalDoc: Partial<Item> | undefined,
-): boolean => originalDoc !== undefined && data.isArchived === true && originalDoc.isArchived !== true
+): boolean =>
+  originalDoc !== undefined && data.isArchived === true && originalDoc.isArchived !== true
 
 const reservingStatuses = () =>
   sql.join(
@@ -154,8 +155,8 @@ const firstValues = (rows: Record<string, unknown>[], key: string, limit = 5): s
  */
 export async function assertItemDeletable(req: PayloadRequest, itemId: number): Promise<void> {
   const db = await requireTransactionDb(req.payload, req)
-  const [bookings, bundles] = await Promise.all([
-    db.execute(sql`
+  // Sequential: both queries run on the delete's single transaction connection.
+  const bookings = await db.execute(sql`
       SELECT DISTINCT b.booking_number
       FROM bookings b
       JOIN bookings_line_items li ON li._parent_id = b.id
@@ -164,17 +165,18 @@ export async function assertItemDeletable(req: PayloadRequest, itemId: number): 
            SELECT 1 FROM bookings_line_items_bundle_components_snapshot cs
            WHERE cs._parent_id = li.id AND cs.item_id = ${itemId})
       ORDER BY b.booking_number
-    `),
-    db.execute(sql`
+    `)
+  const bundles = await db.execute(sql`
       SELECT DISTINCT bu.sku
       FROM bundles bu
       JOIN bundles_bundle_items bi ON bi._parent_id = bu.id
       WHERE bi.item_id = ${itemId}
       ORDER BY bu.sku
-    `),
-  ])
+    `)
   const reasons = [
-    bookings.rows.length > 0 ? `used by bookings ${firstValues(bookings.rows, 'booking_number')}` : '',
+    bookings.rows.length > 0
+      ? `used by bookings ${firstValues(bookings.rows, 'booking_number')}`
+      : '',
     bundles.rows.length > 0 ? `part of bundles ${firstValues(bundles.rows, 'sku')}` : '',
   ].filter(Boolean)
   if (reasons.length > 0) {

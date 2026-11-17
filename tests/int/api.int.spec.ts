@@ -1,14 +1,14 @@
-import { getPayload, Payload } from 'payload'
-import config from '@/payload.config'
+import type { Payload } from 'payload'
+import { beforeAll, describe, expect, it } from 'vitest'
 
-import { describe, it, beforeAll, expect } from 'vitest'
+import { getTestPayload } from '../helpers/payload-test-env'
 
 let payload: Payload
 
 describe('API', () => {
   beforeAll(async () => {
-    const payloadConfig = await config
-    payload = await getPayload({ config: payloadConfig })
+    // Guarded: only connects after proving DATABASE_URL is the marked test database.
+    payload = await getTestPayload()
   })
 
   it('fetches users', async () => {

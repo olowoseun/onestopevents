@@ -9,7 +9,8 @@ import { APIError } from 'payload'
 import type { Db } from '@/lib/db'
 
 /** Arbitrary app-specific namespaces for the two-key form `pg_advisory_xact_lock(int, int)`. */
-const ITEM_NAMESPACE = 0x4f534549 // "OSEI": one lock per item id
+/** Exported so tests can hold an item lock to make lock contention deterministic. */
+export const ITEM_LOCK_NAMESPACE = 0x4f534549 // "OSEI": one lock per item id
 const MISC_NAMESPACE = 0x4f534556 // "OSEV": singleton locks
 const MISC_KEYS = { bookingNumber: 2 } as const
 
@@ -35,7 +36,7 @@ export async function lockItems(db: Db, itemIds: Iterable<number>): Promise<void
   const ids = [...new Set(itemIds)].sort((a, b) => a - b)
   try {
     for (const id of ids) {
-      await db.execute(sql`SELECT pg_advisory_xact_lock(${ITEM_NAMESPACE}::int, ${id}::int)`)
+      await db.execute(sql`SELECT pg_advisory_xact_lock(${ITEM_LOCK_NAMESPACE}::int, ${id}::int)`)
     }
   } catch (error) {
     if (!isDeadlock(error)) throw error
