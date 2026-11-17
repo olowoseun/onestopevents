@@ -297,18 +297,18 @@ async function computeInventory(
   const { start, end } = toDayRange(startDate, endDate)
   const db = await resolveDb(options)
 
-  const [itemRows, usage] = await Promise.all([
-    rows(
-      db,
-      sql`
-        SELECT id, sku, name, category_id, total_owned
-        FROM items
-        WHERE COALESCE(is_archived, false) = false
-        ORDER BY name
-      `,
-    ),
-    getPeakUsage(db, start, end, { excludeBookingId: options?.excludeBookingId }),
-  ])
+  // Sequential on purpose: inside a transaction both queries share one connection, and
+  // concurrent queries on one pg client are deprecated (removed in pg 9).
+  const itemRows = await rows(
+    db,
+    sql`
+      SELECT id, sku, name, category_id, total_owned
+      FROM items
+      WHERE COALESCE(is_archived, false) = false
+      ORDER BY name
+    `,
+  )
+  const usage = await getPeakUsage(db, start, end, { excludeBookingId: options?.excludeBookingId })
 
   return itemRows.map((r) => {
     const itemId = num(r.id)
@@ -342,10 +342,9 @@ export async function getAvailableBundles(
   inventory?: ItemAvailability[],
 ): Promise<BundleAvailability[]> {
   const db = await resolveDb(options)
-  const [stock, components] = await Promise.all([
-    inventory ?? getAvailableInventory(startDate, endDate, options),
-    getBundleComponents(db, { activeOnly: true }),
-  ])
+  // Sequential: one connection per transaction (see computeInventory).
+  const stock = inventory ?? (await getAvailableInventory(startDate, endDate, options))
+  const components = await getBundleComponents(db, { activeOnly: true })
   const byItem = new Map(stock.map((i) => [i.itemId, i]))
 
   const missingIds = [
@@ -419,10 +418,9 @@ export async function checkItemsAvailability(
   const bundleIds = [
     ...new Set(requestedItems.flatMap((l) => (l.bundleId != null ? [l.bundleId] : []))),
   ]
-  const [inventory, components] = await Promise.all([
-    computeInventory(startDate, endDate, options),
-    bundleIds.length > 0 ? getBundleComponents(db, { ids: bundleIds }) : Promise.resolve([]),
-  ])
+  // Sequential: one connection per transaction (see computeInventory).
+  const inventory = await computeInventory(startDate, endDate, options)
+  const components = bundleIds.length > 0 ? await getBundleComponents(db, { ids: bundleIds }) : []
 
   const foundBundles = new Set(components.map((c) => c.bundleId))
   const unknownBundle = bundleIds.find((id) => !foundBundles.has(id))
