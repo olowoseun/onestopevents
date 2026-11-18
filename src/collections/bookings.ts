@@ -84,12 +84,10 @@ export const Bookings: CollectionConfig = {
       async ({ data, operation, originalDoc, req }) => {
         const original = operation === 'update' ? (originalDoc as Booking | undefined) : undefined
 
-        // Booking numbers are server-assigned once and never change (client values ignored).
-        // Generated here, the last step before the insert, so its lock is held briefly.
         if (operation === 'create') {
-          data.bookingNumber = await generateBookingNumber(req.payload, req)
           if (!data.assignedAgent && req.user) data.assignedAgent = req.user.id
         } else if (original?.bookingNumber) {
+          // Booking numbers are server-assigned once and never change.
           data.bookingNumber = original.bookingNumber
         }
 
@@ -99,6 +97,13 @@ export const Bookings: CollectionConfig = {
             req,
             excludeBookingId: original?.id,
           })
+        }
+
+        // Last step before the insert (client values are overwritten). The number lock is
+        // held until COMMIT, so it's taken after the item locks and stock check: otherwise
+        // every create would queue behind any other create's item-lock wait.
+        if (operation === 'create') {
+          data.bookingNumber = await generateBookingNumber(req.payload, req)
         }
         return data
       },

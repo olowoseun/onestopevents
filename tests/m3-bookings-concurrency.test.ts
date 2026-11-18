@@ -367,6 +367,144 @@ describe('Concurrency', () => {
     expect(docs.map((d) => d.status).sort()).toEqual(['confirmed', 'quote'])
     expect(await availableOn(chairs, testDay('12-19'), testDay('12-22'))).toBe(3)
   })
+
+  /** A raw connection with an open transaction, for holding locks the app must wait on. */
+  const withHolder = async (fn: (holder: pg.Client) => Promise<void>): Promise<void> => {
+    const holder = new pg.Client({ connectionString: process.env.DATABASE_URL })
+    await holder.connect()
+    try {
+      await holder.query('BEGIN')
+      await fn(holder)
+    } finally {
+      await holder.query('ROLLBACK').catch(() => undefined)
+      await holder.end()
+    }
+  }
+
+  const itemLockWaiters = async (holder: pg.Client, itemId: number): Promise<number> => {
+    const { rows } = await holder.query<{ waiting: number }>(
+      `SELECT count(*)::int AS waiting FROM pg_locks
+       WHERE locktype = 'advisory' AND classid = $1::int::oid AND objid = $2::int::oid
+         AND objsubid = 2 AND NOT granted`,
+      [ITEM_LOCK_NAMESPACE, itemId],
+    )
+    return rows[0]?.waiting ?? 0
+  }
+
+  /** Resolves to 'timeout' if `promise` hasn't settled within `ms`. */
+  const within = <T>(promise: Promise<T>, ms: number): Promise<T | 'timeout'> =>
+    Promise.race([promise, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms))])
+
+  it('a create waiting on an item lock does not block other creates (booking-number lock)', async () => {
+    const chairs = await createTestItem({ totalOwned: 10 })
+    const tables = await createTestItem({ totalOwned: 10 })
+
+    await withHolder(async (holder) => {
+      await holder.query('SELECT pg_advisory_xact_lock($1::int, $2::int)', [
+        ITEM_LOCK_NAMESPACE,
+        chairs.id,
+      ])
+      // A confirmed create for chairs queues on the chairs lock…
+      const blocked = booking([chairsLine(chairs, 2)], { status: 'confirmed' })
+      await waitFor(async () => (await itemLockWaiters(holder, chairs.id)) === 1)
+
+      // …while unrelated creates (a quote, and a confirmed booking for other stock) still go
+      // through. Before the fix they waited on the booking-number lock the first create held.
+      const quote = await within(booking([chairsLine(tables, 1)]), 10_000)
+      const other = await within(booking([chairsLine(tables, 1)], { status: 'confirmed' }), 10_000)
+      expect(quote).not.toBe('timeout')
+      expect(other).not.toBe('timeout')
+
+      await holder.query('COMMIT')
+      const first = await blocked
+      expect(first.status).toBe('confirmed')
+
+      const numbers = [first, quote, other].map((b) => (b === 'timeout' ? null : b.bookingNumber))
+      expect(new Set(numbers).size).toBe(3)
+      for (const n of numbers) expect(n).toMatch(/^ORD-\d{4}-\d{4}$/)
+    })
+  })
+
+  it('confirming re-reads the status under a row lock: a concurrent dispatch is not overwritten', async () => {
+    const chairs = await createTestItem({ totalOwned: 10 })
+    const quote = await booking([chairsLine(chairs, 2)])
+
+    await withHolder(async (holder) => {
+      // Another writer moves the booking on (uncommitted) and so holds its row lock.
+      await holder.query(`UPDATE bookings SET status = 'dispatched' WHERE id = $1`, [quote.id])
+
+      const confirm = confirmBookingWithLock(payload, quote.id)
+      confirm.catch(() => undefined) // handled below; avoid an unhandled rejection meanwhile
+      await waitFor(async () => {
+        // Row-lock waiters queue on the holder's transaction id (or the tuple lock).
+        const { rows } = await holder.query<{ waiting: number }>(
+          `SELECT count(*)::int AS waiting FROM pg_locks
+           WHERE NOT granted AND locktype IN ('transactionid', 'tuple')
+             AND pid <> pg_backend_pid()`,
+        )
+        return (rows[0]?.waiting ?? 0) >= 1
+      })
+      await holder.query('COMMIT')
+
+      const error = await expectApiError(confirm)
+      expect(error.status).toBe(409)
+      expect(error.message).toMatch(/Only quotes or cancelled bookings can be confirmed/)
+    })
+
+    expect((await reload(quote.id)).status).toBe('dispatched')
+  })
+
+  it('a confirmation that fails rolls back cleanly and leaves the quote untouched', async () => {
+    const chairs = await createTestItem({ totalOwned: 3 })
+    const quote = await booking([chairsLine(chairs, 5)])
+    const error = await expectApiError(confirmBookingWithLock(payload, quote.id))
+    expect(error.status).toBe(409)
+    expect((await reload(quote.id)).status).toBe('quote')
+    // The row lock was released with the rollback: a later write isn't blocked.
+    const cancelled = await payload.update({
+      collection: 'bookings',
+      id: quote.id,
+      data: { status: 'cancelled' },
+      overrideAccess: true,
+      depth: 0,
+    })
+    expect(cancelled.status).toBe('cancelled')
+  })
+
+  describe('confirmBookingWithLock RBAC (overrideAccess: false)', () => {
+    it('super_admin and sales_agent can confirm a quote', async () => {
+      const admin = await createTestUser('super_admin')
+      for (const user of [admin, sales]) {
+        const chairs = await createTestItem({ totalOwned: 10 })
+        const quote = await booking([chairsLine(chairs, 2)])
+        const confirmed = await confirmBookingWithLock(payload, quote.id, { user })
+        expect(confirmed.status).toBe('confirmed')
+      }
+    })
+
+    it('warehouse_manager cannot confirm a quote (403) and nothing changes', async () => {
+      const chairs = await createTestItem({ totalOwned: 10 })
+      const quote = await booking([chairsLine(chairs, 2)])
+      const error = await expectApiError(confirmBookingWithLock(payload, quote.id, { user: warehouse }))
+      expect(error.status).toBe(403)
+      expect((await reload(quote.id)).status).toBe('quote')
+    })
+
+    it('an unauthenticated REST-style caller cannot confirm', async () => {
+      const chairs = await createTestItem({ totalOwned: 10 })
+      const quote = await booking([chairsLine(chairs, 2)])
+      await expect(
+        payload.update({
+          collection: 'bookings',
+          id: quote.id,
+          data: { status: 'confirmed' },
+          user: undefined,
+          overrideAccess: false,
+        }),
+      ).rejects.toThrow()
+      expect((await reload(quote.id)).status).toBe('quote')
+    })
+  })
 })
 
 /* ───────────────────────────── stock reductions ───────────────────────────── */

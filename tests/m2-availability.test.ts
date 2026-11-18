@@ -135,6 +135,93 @@ describe('Bundle bottleneck', () => {
   })
 })
 
+describe('checkItemsAvailability: scoped vs precomputed inventory', () => {
+  /** Chairs (20, 5 in maintenance), a bundle of 2 tables + 6 chairs, and an archived item. */
+  const setup = async () => {
+    const chairs = await createTestItem({ name: 'Scoped Chair', totalOwned: 20 })
+    const tables = await createTestItem({ name: 'Scoped Table', totalOwned: 4 })
+    const archived = await createTestItem({ name: 'Old Urn', totalOwned: 10, isArchived: true })
+    const bundle = await createTestBundle([
+      { item: tables.id, quantityPerBundle: 2 },
+      { item: chairs.id, quantityPerBundle: 6 },
+    ])
+    await payload.create({
+      collection: 'item-maintenance',
+      data: {
+        item: chairs.id,
+        quantity: 5,
+        reason: 'repair',
+        startDate: testDay('12-03'),
+        endDate: testDay('12-03'),
+      },
+      overrideAccess: true,
+    })
+    return { chairs, tables, archived, bundle }
+  }
+
+  it('gives the same result whether it computes the demanded items or reuses an inventory', async () => {
+    const { chairs, tables, archived, bundle } = await setup()
+    const [start, end] = [testDay('12-01'), testDay('12-05')]
+    // 2 bundles = 4 tables + 12 chairs, plus 4 direct chairs = 16 chairs (15 available).
+    const request = [
+      { bundleId: bundle.id, quantity: 2 },
+      { itemId: chairs.id, quantity: 4 },
+      { itemId: archived.id, quantity: 1 },
+    ]
+    const expected = {
+      isAvailable: false,
+      shortfalls: [
+        { itemId: chairs.id, name: 'Scoped Chair', requested: 16, available: 15 },
+        { itemId: archived.id, name: 'Old Urn', requested: 1, available: 0 },
+      ],
+    }
+
+    const scoped = await checkItemsAvailability(start, end, request, { payload })
+    const inventory = await getAvailableInventory(start, end, { payload })
+    const reused = await checkItemsAvailability(start, end, request, { payload }, inventory)
+
+    const sorted = (r: typeof scoped) => ({
+      ...r,
+      shortfalls: [...r.shortfalls].sort((a, b) => a.itemId - b.itemId),
+    })
+    expect(sorted(scoped)).toEqual(sorted(expected))
+    expect(sorted(reused)).toEqual(sorted(expected))
+
+    // Tables exactly fit (4 of 4): boundary is inclusive of full stock.
+    const exact = await checkItemsAvailability(start, end, [{ itemId: tables.id, quantity: 4 }], {
+      payload,
+    })
+    expect(exact).toEqual({ isAvailable: true, shortfalls: [] })
+  })
+
+  it('the maintenance day outside the range does not count', async () => {
+    const { chairs } = await setup()
+    const result = await checkItemsAvailability(
+      testDay('12-04'),
+      testDay('12-05'),
+      [{ itemId: chairs.id, quantity: 20 }],
+      { payload },
+    )
+    expect(result.isAvailable).toBe(true)
+  })
+
+  it('accepts an empty request without querying stock', async () => {
+    const result = await checkItemsAvailability(testDay('12-01'), testDay('12-02'), [], { payload })
+    expect(result).toEqual({ isAvailable: true, shortfalls: [] })
+  })
+
+  it('rejects zero and negative quantities', async () => {
+    const { chairs } = await setup()
+    for (const quantity of [0, -1]) {
+      await expect(
+        checkItemsAvailability(testDay('12-01'), testDay('12-02'), [{ itemId: chairs.id, quantity }], {
+          payload,
+        }),
+      ).rejects.toThrow(RangeError)
+    }
+  })
+})
+
 describe('Range limits', () => {
   it('rejects availability ranges longer than 366 days', async () => {
     await expect(

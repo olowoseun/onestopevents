@@ -289,13 +289,26 @@ export async function getAvailableInventory(
   return computeInventory(start, end, options)
 }
 
+/**
+ * Per-item availability for non-archived items. Pass `itemIds` to compute only those items:
+ * booking validation runs this while holding item locks, so its cost must scale with the
+ * booking, not the catalog.
+ */
 async function computeInventory(
   startDate: string,
   endDate: string,
-  options?: AvailabilityOptions,
+  options?: AvailabilityOptions & { itemIds?: ItemId[] },
 ): Promise<ItemAvailability[]> {
   const { start, end } = toDayRange(startDate, endDate)
+  const itemIds = options?.itemIds
+  if (itemIds && itemIds.length === 0) return []
   const db = await resolveDb(options)
+  const onlyItems = itemIds
+    ? sql`AND id IN (${sql.join(
+        itemIds.map((id) => sql`${id}`),
+        sql`, `,
+      )})`
+    : sql``
 
   // Sequential on purpose: inside a transaction both queries share one connection, and
   // concurrent queries on one pg client are deprecated (removed in pg 9).
@@ -304,11 +317,14 @@ async function computeInventory(
     sql`
       SELECT id, sku, name, category_id, total_owned
       FROM items
-      WHERE COALESCE(is_archived, false) = false
+      WHERE COALESCE(is_archived, false) = false ${onlyItems}
       ORDER BY name
     `,
   )
-  const usage = await getPeakUsage(db, start, end, { excludeBookingId: options?.excludeBookingId })
+  const usage = await getPeakUsage(db, start, end, {
+    excludeBookingId: options?.excludeBookingId,
+    itemIds,
+  })
 
   return itemRows.map((r) => {
     const itemId = num(r.id)
@@ -398,12 +414,17 @@ export async function getAvailableBundles(
 /**
  * Checks whether a set of requested items and/or bundles can be fulfilled across the range.
  * Bundles are exploded into item totals and merged with direct item requests.
+ *
+ * Only the demanded items' availability is computed, unless `precomputed` is passed: an
+ * inventory from `getAvailableInventory` for the SAME range and `excludeBookingId`, reused to
+ * avoid querying again. Items missing from it are treated as archived (unavailable).
  */
 export async function checkItemsAvailability(
   startDate: string,
   endDate: string,
   requestedItems: RequestedLine[],
   options?: AvailabilityOptions,
+  precomputed?: ItemAvailability[],
 ): Promise<AvailabilityCheck> {
   for (const line of requestedItems) {
     if ((line.itemId == null) === (line.bundleId == null)) {
@@ -419,7 +440,6 @@ export async function checkItemsAvailability(
     ...new Set(requestedItems.flatMap((l) => (l.bundleId != null ? [l.bundleId] : []))),
   ]
   // Sequential: one connection per transaction (see computeInventory).
-  const inventory = await computeInventory(startDate, endDate, options)
   const components = bundleIds.length > 0 ? await getBundleComponents(db, { ids: bundleIds }) : []
 
   const foundBundles = new Set(components.map((c) => c.bundleId))
@@ -441,6 +461,9 @@ export async function checkItemsAvailability(
     }
   }
 
+  const inventory =
+    precomputed ??
+    (await computeInventory(startDate, endDate, { ...options, itemIds: [...demand.keys()] }))
   const byItem = new Map(inventory.map((i) => [i.itemId, i]))
   const missingNames = await getItemNames(
     db,

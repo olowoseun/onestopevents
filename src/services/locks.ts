@@ -49,7 +49,19 @@ export async function lockItems(db: Db, itemIds: Iterable<number>): Promise<void
   }
 }
 
-/** Serializes booking-number generation. */
+/**
+ * Row-locks one booking (`SELECT … FOR UPDATE`) until the transaction ends, so its status
+ * can't change between a check and the write that depends on it.
+ *
+ * Lock order across the app is: booking row → item locks → booking-number lock. Every path
+ * that row-locks a booking does it before `lockItems` (see `validateBookingAvailability` and
+ * `confirmBookingWithLock`), so the two can't deadlock.
+ */
+export async function lockBooking(db: Db, bookingId: number): Promise<void> {
+  await db.execute(sql`SELECT 1 FROM bookings WHERE id = ${bookingId} FOR UPDATE`)
+}
+
+/** Serializes booking-number generation. Take it last: it is held until COMMIT. */
 export async function lockBookingNumber(db: Db): Promise<void> {
   await db.execute(
     sql`SELECT pg_advisory_xact_lock(${MISC_NAMESPACE}::int, ${MISC_KEYS.bookingNumber}::int)`,

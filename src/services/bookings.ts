@@ -28,7 +28,7 @@ import {
   RESERVING_STATUSES,
   type RequestedLine,
 } from './availability'
-import { lockBookingNumber, lockItems } from './locks'
+import { lockBooking, lockBookingNumber, lockItems } from './locks'
 import { bookingTotals, lineTotal, rentalDays } from './pricing'
 
 export type BookingStatus = Booking['status']
@@ -451,6 +451,9 @@ export async function validateBookingAvailability(
   }
 
   const db = await requireTransactionDb(payload, req)
+  // Row lock before item locks (the app-wide order, see `lockBooking`), so this update and
+  // `confirmBookingWithLock` on the same booking can't deadlock.
+  if (excludeBookingId !== undefined) await lockBooking(db, excludeBookingId)
   const requested = toRequestedLines(bookingData.lineItems)
   const bundleItemIds = await getBundleItemIds(
     requested.flatMap((l) => (l.bundleId != null ? [l.bundleId] : [])),
@@ -499,6 +502,9 @@ export async function confirmBookingWithLock(
   req.transactionID = transactionID
 
   try {
+    // Row-lock first so the status can't change (e.g. to dispatched) between this check and
+    // the update; a concurrent writer of this booking waits, and we read its committed state.
+    await lockBooking(await requireTransactionDb(payload, req), bookingId)
     const current = await payload.findByID({
       collection: 'bookings',
       id: bookingId,
@@ -532,7 +538,8 @@ export async function confirmBookingWithLock(
     await payload.db.commitTransaction(transactionID)
     return updated
   } catch (error) {
-    await payload.db.rollbackTransaction(transactionID)
+    // Never let a rollback failure mask the original error.
+    await payload.db.rollbackTransaction(transactionID).catch(() => undefined)
     throw error
   }
 }

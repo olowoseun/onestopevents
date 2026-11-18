@@ -117,7 +117,7 @@ export async function fetchAvailabilityForDates(
     const [bundles, check] = await Promise.all([
       getAvailableBundles(startDate, endDate, { payload }, items),
       requestedItems?.length
-        ? checkItemsAvailability(startDate, endDate, requestedItems, { payload })
+        ? checkItemsAvailability(startDate, endDate, requestedItems, { payload }, items)
         : Promise.resolve(undefined),
     ])
 
