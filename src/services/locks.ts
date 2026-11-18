@@ -33,11 +33,20 @@ const isDeadlock = (error: unknown): boolean => {
  * of a 500. Prefer per-document writes for stock-affecting changes.
  */
 export async function lockItems(db: Db, itemIds: Iterable<number>): Promise<void> {
-  const ids = [...new Set(itemIds)].sort((a, b) => a - b)
+  const ids = [...new Set(itemIds)]
+  if (ids.length === 0) return
   try {
-    for (const id of ids) {
-      await db.execute(sql`SELECT pg_advisory_xact_lock(${ITEM_LOCK_NAMESPACE}::int, ${id}::int)`)
-    }
+    // One round trip. Postgres evaluates volatile output functions (the lock) AFTER the
+    // ORDER BY sort, so locks are taken in ascending id order. Even if that ever changed, an
+    // out-of-order deadlock would be detected and surface as the retryable 409 below.
+    await db.execute(sql`
+      SELECT pg_advisory_xact_lock(${ITEM_LOCK_NAMESPACE}::int, t.id)
+      FROM unnest(ARRAY[${sql.join(
+        ids.map((id) => sql`${id}`),
+        sql`, `,
+      )}]::int[]) AS t(id)
+      ORDER BY t.id
+    `)
   } catch (error) {
     if (!isDeadlock(error)) throw error
     throw new APIError(

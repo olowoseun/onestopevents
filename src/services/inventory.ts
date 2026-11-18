@@ -15,7 +15,7 @@ import { toDay } from '@/lib/dates'
 import { requireTransactionDb } from '@/lib/db'
 import { relationId } from '@/lib/relations'
 import type { Item, ItemMaintenance } from '@/payload-types'
-import { assertNoOverAllocation, RESERVING_STATUSES } from './availability'
+import { assertNoOverAllocation, RESERVING_STATUSES, utcDayStart } from './availability'
 import { lockItems } from './locks'
 
 /** Locks the given items' stock until the current transaction ends. */
@@ -61,7 +61,7 @@ export async function assertNotReservedInFuture(
     FROM bookings b
     JOIN bookings_line_items li ON li._parent_id = b.id
     WHERE b.status::text IN (${reservingStatuses()})
-      AND (b.blocked_end_date AT TIME ZONE 'UTC')::date >= ${today}::date
+      AND b.blocked_end_date >= ${utcDayStart(today)}
       AND (
         (li.line_type::text = 'item' AND li.item_id = ${itemId})
         OR (li.line_type::text = 'bundle' AND EXISTS (

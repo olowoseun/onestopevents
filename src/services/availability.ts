@@ -114,6 +114,17 @@ const SNAPSHOT_TABLE = sql.identifier('bookings_line_items_bundle_components_sna
 /** Longest range the public availability API accepts (one generated row per day). */
 export const MAX_RANGE_DAYS = 366
 
+/**
+ * Index-friendly bounds for "the stored timestamp's UTC day is ≥ / ≤ `day`". Comparing the raw
+ * column against a constant instant (instead of casting the column to a date) lets Postgres
+ * use the date indexes:
+ *   (col AT TIME ZONE 'UTC')::date >= day  ⇔  col >= utcDayStart(day)
+ *   (col AT TIME ZONE 'UTC')::date <= day  ⇔  col <  utcDayAfter(day)
+ */
+export const utcDayStart = (day: string) => sql`(${day}::date::timestamp AT TIME ZONE 'UTC')`
+export const utcDayAfter = (day: string) =>
+  sql`((${day}::date + 1)::timestamp AT TIME ZONE 'UTC')`
+
 type PeakUsage = { reserved: number; maintenance: number; peakDate: string }
 
 /**
@@ -158,8 +169,8 @@ const getPeakUsage = async (
         FROM bookings_line_items li
         JOIN bookings b ON b.id = li._parent_id
         WHERE b.status::text IN (${statuses})
-          AND (b.blocked_start_date AT TIME ZONE 'UTC')::date <= ${end}::date
-          AND (b.blocked_end_date   AT TIME ZONE 'UTC')::date >= ${start}::date
+          AND b.blocked_start_date < ${utcDayAfter(end)}
+          AND b.blocked_end_date  >= ${utcDayStart(start)}
           ${exclude}
       ),
       usage AS (
@@ -183,8 +194,8 @@ const getPeakUsage = async (
                (m.end_date   AT TIME ZONE 'UTC')::date
         FROM item_maintenance m
         WHERE COALESCE(m.is_resolved, false) = false
-          AND (m.start_date AT TIME ZONE 'UTC')::date <= ${end}::date
-          AND (m.end_date   AT TIME ZONE 'UTC')::date >= ${start}::date
+          AND m.start_date < ${utcDayAfter(end)}
+          AND m.end_date  >= ${utcDayStart(start)}
       ),
       daily AS (
         SELECT d.day, u.item_id, SUM(u.res)::int AS res, SUM(u.mnt)::int AS mnt

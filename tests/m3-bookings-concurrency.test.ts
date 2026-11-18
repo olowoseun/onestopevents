@@ -4,15 +4,17 @@
  *
  * Dates use `testDay('MM-DD')` (December of a year that is always in the future).
  */
+import { sql } from '@payloadcms/db-postgres'
 import pg from 'pg'
-import type { Payload } from 'payload'
+import { createLocalReq, type Payload } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
-import { toDay, toDayNoonISO } from '@/lib/dates'
+import { addDays, toDay, toDayNoonISO } from '@/lib/dates'
+import { getDb, requireTransactionDb } from '@/lib/db'
 import type { Booking, Customer, Item } from '@/payload-types'
 import { getAvailableInventory } from '@/services/availability'
 import { confirmBookingWithLock } from '@/services/bookings'
-import { ITEM_LOCK_NAMESPACE } from '@/services/locks'
+import { ITEM_LOCK_NAMESPACE, lockItems } from '@/services/locks'
 import {
   createTestBooking,
   createTestBundle,
@@ -395,6 +397,61 @@ describe('Concurrency', () => {
   const within = <T>(promise: Promise<T>, ms: number): Promise<T | 'timeout'> =>
     Promise.race([promise, new Promise<'timeout'>((r) => setTimeout(() => r('timeout'), ms))])
 
+  it('lockItems takes every lock in one query, in ascending id order', async () => {
+    const [a, b, c] = await Promise.all([createTestItem(), createTestItem(), createTestItem()])
+    const [low, mid, high] = [a.id, b.id, c.id].sort((x, y) => x - y)
+
+    const lockState = async (holder: pg.Client, ids: number[]) => {
+      const { rows } = await holder.query<{ objid: string; granted: boolean }>(
+        `SELECT objid::text, granted FROM pg_locks
+         WHERE locktype = 'advisory' AND classid = $1::int::oid AND objsubid = 2
+           AND objid = ANY($2::int[]::oid[]) AND pid <> pg_backend_pid()`,
+        [ITEM_LOCK_NAMESPACE, ids],
+      )
+      return new Map(rows.map((r) => [Number(r.objid), r.granted]))
+    }
+
+    await withHolder(async (holder) => {
+      // Hold the middle lock: an in-order locker gets `low`, then waits on `mid`, and must
+      // not have touched `high` yet.
+      await holder.query('SELECT pg_advisory_xact_lock($1::int, $2::int)', [ITEM_LOCK_NAMESPACE, mid])
+
+      const transactionID = await payload.db.beginTransaction()
+      if (transactionID == null) throw new Error('transactions disabled')
+      const req = await createLocalReq({}, payload)
+      req.transactionID = transactionID
+      const db = await requireTransactionDb(payload, req)
+      const locking = lockItems(db, [high, low, mid, low]) // unsorted, with a duplicate
+      try {
+        await waitFor(async () => (await lockState(holder, [mid])).get(mid) === false)
+        const state = await lockState(holder, [low, mid, high])
+        expect(state.get(low)).toBe(true)
+        expect(state.get(mid)).toBe(false)
+        expect(state.has(high)).toBe(false)
+
+        await holder.query('COMMIT')
+        await locking
+        const after = await lockState(holder, [low, mid, high])
+        expect([after.get(low), after.get(mid), after.get(high)]).toEqual([true, true, true])
+      } finally {
+        await locking.catch(() => undefined)
+        await payload.db.rollbackTransaction(transactionID)
+      }
+    })
+  })
+
+  it('lockItems with no ids is a no-op', async () => {
+    const transactionID = await payload.db.beginTransaction()
+    if (transactionID == null) throw new Error('transactions disabled')
+    const req = await createLocalReq({}, payload)
+    req.transactionID = transactionID
+    try {
+      await expect(lockItems(await requireTransactionDb(payload, req), [])).resolves.toBeUndefined()
+    } finally {
+      await payload.db.rollbackTransaction(transactionID)
+    }
+  })
+
   it('a create waiting on an item lock does not block other creates (booking-number lock)', async () => {
     const chairs = await createTestItem({ totalOwned: 10 })
     const tables = await createTestItem({ totalOwned: 10 })
@@ -534,6 +591,28 @@ describe('Stock reductions cannot strand confirmed bookings', () => {
     expect((await payload.findByID({ collection: 'items', id: chairs.id })).isArchived).not.toBe(
       true,
     )
+  })
+
+  it('archiving: a booking blocked until 00:00 UTC today still counts; one that ended yesterday does not', async () => {
+    const today = toDay(new Date())
+    const yesterday = addDays(today, -1)
+    const chairs = await createTestItem({ totalOwned: 20 })
+    const confirmed = await booking([chairsLine(chairs, 5)], { status: 'confirmed' })
+    const setBlockedEnd = async (instant: string) =>
+      (await getDb(payload)).execute(sql`
+        UPDATE bookings
+        SET blocked_start_date = ${`${addDays(today, -5)}T12:00:00.000Z`}::timestamptz,
+            blocked_end_date   = ${instant}::timestamptz
+        WHERE id = ${confirmed.id}
+      `)
+    const archive = () =>
+      payload.update({ collection: 'items', id: chairs.id, data: { isArchived: true } })
+
+    await setBlockedEnd(`${today}T00:00:00.000Z`)
+    expect((await expectApiError(archive())).status).toBe(409)
+
+    await setBlockedEnd(`${yesterday}T23:59:59.999Z`)
+    expect((await archive()).isArchived).toBe(true)
   })
 
   it('rejects a maintenance holdback that would over-allocate (409)', async () => {

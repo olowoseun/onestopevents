@@ -3,9 +3,11 @@
  *
  * Each test builds its own items, so results only depend on the fixtures it creates.
  */
+import { sql } from '@payloadcms/db-postgres'
 import type { Payload } from 'payload'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
+import { getDb } from '@/lib/db'
 import {
   checkItemsAvailability,
   getAvailableBundles,
@@ -14,7 +16,9 @@ import {
 import { addDays } from '@/lib/dates'
 import type { Item } from '@/payload-types'
 import {
+  createTestBooking,
   createTestBundle,
+  createTestCustomer,
   createTestItem,
   getTestPayload,
   resetTestDatabase,
@@ -219,6 +223,65 @@ describe('checkItemsAvailability: scoped vs precomputed inventory', () => {
         }),
       ).rejects.toThrow(RangeError)
     }
+  })
+})
+
+describe('UTC day boundaries at the edges of the day', () => {
+  /** Stored instants at the very start / end of a UTC day (not the usual 12:00). */
+  const startOfDay = (day: string) => `${day}T00:00:00.000Z`
+  const endOfDay = (day: string) => `${day}T23:59:59.999Z`
+
+  it('maintenance stored at 00:00 / 23:59:59.999 UTC covers exactly its days', async () => {
+    const chairs = await createTestItem({ totalOwned: 20 })
+    const holdback = await payload.create({
+      collection: 'item-maintenance',
+      data: {
+        item: chairs.id,
+        quantity: 5,
+        reason: 'repair',
+        startDate: testDay('12-10'),
+        endDate: testDay('12-14'),
+      },
+      overrideAccess: true,
+    })
+    await (await getDb(payload)).execute(sql`
+      UPDATE item_maintenance
+      SET start_date = ${startOfDay(testDay('12-10'))}::timestamptz,
+          end_date   = ${endOfDay(testDay('12-14'))}::timestamptz
+      WHERE id = ${holdback.id}
+    `)
+
+    const on = async (day: string) => (await availabilityOf(chairs, day, day)).availableQty
+    expect(await on(testDay('12-09'))).toBe(20)
+    expect(await on(testDay('12-10'))).toBe(15)
+    expect(await on(testDay('12-14'))).toBe(15)
+    expect(await on(testDay('12-15'))).toBe(20)
+  })
+
+  it('a confirmed booking blocked from 00:00 to 23:59:59.999 UTC covers exactly its days', async () => {
+    const chairs = await createTestItem({ totalOwned: 20 })
+    const customer = await createTestCustomer()
+    const booking = await createTestBooking({
+      customer: customer.id,
+      eventStartDate: testDay('12-21'),
+      eventEndDate: testDay('12-22'),
+      lines: [{ lineType: 'item', item: chairs.id, quantity: 8 }],
+      status: 'confirmed',
+    })
+    await (await getDb(payload)).execute(sql`
+      UPDATE bookings
+      SET blocked_start_date = ${startOfDay(testDay('12-20'))}::timestamptz,
+          blocked_end_date   = ${endOfDay(testDay('12-23'))}::timestamptz
+      WHERE id = ${booking.id}
+    `)
+
+    const on = async (day: string) => (await availabilityOf(chairs, day, day)).availableQty
+    expect(await on(testDay('12-19'))).toBe(20)
+    expect(await on(testDay('12-20'))).toBe(12)
+    expect(await on(testDay('12-23'))).toBe(12)
+    expect(await on(testDay('12-24'))).toBe(20)
+    // A range that only touches the last blocked day still overlaps.
+    expect((await availabilityOf(chairs, testDay('12-23'), testDay('12-30'))).availableQty).toBe(12)
   })
 })
 
