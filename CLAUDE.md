@@ -38,3 +38,12 @@ Start with `.claude/skills/payload/SKILL.md` for a quick reference, then see `.c
 ## Git Hygiene
 - Never stage or commit `.env`, `.env.*`, or local database dumps.
 - After completing a milestone and verifying `npx tsc --noEmit` passes, summarize all modified files so the user can review `git diff` before committing.
+
+## Testing & Definition of Done (MANDATORY)
+1. **No Feature Without Tests:** Every new feature, collection, hook, Server Action, or service function MUST include a corresponding Vitest integration test in `tests/` before the task is considered complete.
+2. **What to Test:**
+   - **Happy paths:** Expected inputs, calculations, and state transitions.
+   - **Edge cases & validation:** Boundary dates, zero/negative quantities, and invalid state transitions.
+   - **RBAC permissions:** Explicitly test with `overrideAccess: false` using `super_admin`, `warehouse_manager`, `sales_agent`, and unauthenticated users (`user: undefined`).
+3. **Database Isolation:** Always use `tests/helpers/payload-test-env.ts` (`resetTestDatabase()` and factory helpers) so tests remain deterministic and isolated.
+4. **Verification Gate:** Before concluding any task or summarizing your work, you MUST run `npm run generate:types && npx tsc --noEmit && npm test`. If any test fails, fix the underlying code and re-run until the entire suite passes green.
