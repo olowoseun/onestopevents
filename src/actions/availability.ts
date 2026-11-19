@@ -10,13 +10,14 @@ import { daysInRange, toDay } from '@/lib/dates'
 import {
   checkItemsAvailability,
   MAX_RANGE_DAYS,
+  PUBLIC_MAX_RANGE_DAYS,
+  toPublicCheck,
   getAvailableBundles,
   getAvailableInventory,
   type AvailabilityCheck,
   type BundleAvailability,
   type ItemAvailability,
 } from '@/services/availability'
-
 
 const day = z
   .string()
@@ -112,16 +113,30 @@ export async function fetchAvailabilityForDates(
   try {
     const payload = await getPayload({ config })
     const { user } = await payload.auth({ headers: await headers() })
+    const isStaff = hasRole(user, ...ROLES)
+
+    // Anonymous visitors get a shorter range (each call scans every day in it) and can't
+    // query inactive bundles.
+    if (!isStaff && daysInRange(startDate, endDate) > PUBLIC_MAX_RANGE_DAYS) {
+      const message = `Date range cannot exceed ${PUBLIC_MAX_RANGE_DAYS} days`
+      return { ok: false, error: 'Invalid input', fieldErrors: { endDate: [message] } }
+    }
 
     const items = await getAvailableInventory(startDate, endDate, { payload })
     const [bundles, check] = await Promise.all([
       getAvailableBundles(startDate, endDate, { payload }, items),
       requestedItems?.length
-        ? checkItemsAvailability(startDate, endDate, requestedItems, { payload }, items)
+        ? checkItemsAvailability(
+            startDate,
+            endDate,
+            requestedItems,
+            { payload, activeBundlesOnly: !isStaff },
+            items,
+          )
         : Promise.resolve(undefined),
     ])
 
-    if (hasRole(user, ...ROLES)) {
+    if (isStaff) {
       return { ok: true, view: 'staff', startDate, endDate, items, bundles, check }
     }
 
@@ -143,7 +158,7 @@ export async function fetchAvailabilityForDates(
         name,
         availableBundles,
       })),
-      check,
+      check: check && toPublicCheck(check, new Set(items.map((i) => i.itemId))),
     }
   } catch (error) {
     if (error instanceof RangeError) {

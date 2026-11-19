@@ -24,7 +24,7 @@ import { relationId } from '@/lib/relations'
 import type { Booking } from '@/payload-types'
 import {
   checkItemsAvailability,
-  getBundleItemIds,
+  getBundleContents,
   RESERVING_STATUSES,
   type RequestedLine,
 } from './availability'
@@ -454,15 +454,27 @@ export async function validateBookingAvailability(
   // Row lock before item locks (the app-wide order, see `lockBooking`), so this update and
   // `confirmBookingWithLock` on the same booking can't deadlock.
   if (excludeBookingId !== undefined) await lockBooking(db, excludeBookingId)
-  const requested = toRequestedLines(bookingData.lineItems)
-  const bundleItemIds = await getBundleItemIds(
-    requested.flatMap((l) => (l.bundleId != null ? [l.bundleId] : [])),
+  // Bundle lines saved before snapshots existed fall back to the bundle's current contents.
+  // Expand them to item lines BEFORE locking, so nothing reads bundles while locks are held
+  // and exactly the demanded items get locked.
+  const lines = toRequestedLines(bookingData.lineItems)
+  const contents = await getBundleContents(
+    lines.flatMap((l) => (l.bundleId != null ? [l.bundleId] : [])),
     { payload, req },
   )
-  await lockItems(db, [
-    ...requested.flatMap((l) => (l.itemId != null ? [l.itemId] : [])),
-    ...bundleItemIds,
-  ])
+  const requested = lines.flatMap((l): { itemId: number; quantity: number }[] => {
+    if (l.itemId != null) return [{ itemId: l.itemId, quantity: l.quantity }]
+    if (l.bundleId == null) return []
+    const parts = contents.get(l.bundleId)
+    if (!parts) {
+      throw new APIError(`Bundle ${l.bundleId} does not exist.`, 400, undefined, true)
+    }
+    return parts.map((c) => ({ itemId: c.itemId, quantity: l.quantity * c.quantityPerBundle }))
+  })
+  await lockItems(
+    db,
+    requested.map((l) => l.itemId),
+  )
 
   const start = toDay(blockedStartDate)
   const end = toDay(blockedEndDate)

@@ -673,6 +673,19 @@ describe('Workflow RBAC', () => {
       },
     )
 
+    it('can edit notes on a confirmed booking (deliberate: dispatch/return notes)', async () => {
+      const confirmed = await confirmedBooking({ securityDeposit: 50 })
+      await payload.update({
+        collection: 'bookings',
+        id: confirmed.id,
+        data: { notes: 'Gate code 1234; 2 chairs scuffed on return', securityDeposit: 0 },
+        ...as(warehouse),
+      })
+      const stored = await reload(confirmed.id)
+      expect(stored.notes).toBe('Gate code 1234; 2 chairs scuffed on return')
+      expect(stored.securityDeposit).toBe(50) // other fields stay sales/admin-only
+    })
+
     it('cannot change lineItems or securityDeposit (the writes are not applied)', async () => {
       const confirmed = await confirmedBooking({ securityDeposit: 50 })
       const item = confirmed.lineItems[0]?.item
@@ -742,5 +755,35 @@ describe('Workflow RBAC', () => {
       )
       expect(error.status).toBe(409)
     })
+  })
+})
+
+/* ───────────────────────────── legacy bundle lines ───────────────────────────── */
+
+describe('Bundle lines without a contents snapshot (saved before snapshots existed)', () => {
+  /** Removes a booking's bundle snapshots, as for lines written before the field existed. */
+  const dropSnapshots = async (bookingId: Booking['id']) =>
+    (await getDb(payload)).execute(sql`
+      DELETE FROM bookings_line_items_bundle_components_snapshot cs
+      USING bookings_line_items li
+      WHERE cs._parent_id = li.id AND li._parent_id = ${bookingId}
+    `)
+
+  it('are checked against the bundle’s current contents when confirmed', async () => {
+    const chairs = await createTestItem({ totalOwned: 10 })
+    const set = await createTestBundle([{ item: chairs.id, quantityPerBundle: 2 }])
+    await booking([chairsLine(chairs, 5)], { status: 'confirmed' }) // 5 of 10 left
+
+    // 3 sets = 6 chairs > 5 available.
+    const tooBig = await booking([{ lineType: 'bundle', bundle: set.id, quantity: 3 }])
+    await dropSnapshots(tooBig.id)
+    expect((await expectApiError(confirmBookingWithLock(payload, tooBig.id))).status).toBe(409)
+    expect((await reload(tooBig.id)).status).toBe('quote')
+
+    // 2 sets = 4 chairs fits.
+    const fits = await booking([{ lineType: 'bundle', bundle: set.id, quantity: 2 }])
+    await dropSnapshots(fits.id)
+    expect((await confirmBookingWithLock(payload, fits.id)).status).toBe('confirmed')
+    expect(await availableOn(chairs, testDay('12-20'))).toBe(1)
   })
 })
