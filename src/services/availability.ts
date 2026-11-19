@@ -83,12 +83,34 @@ export type AvailabilityCheck = { isAvailable: boolean; shortfalls: Shortfall[] 
 export type AvailabilityOptions = DbOptions & {
   /** Ignore this booking's own reservations (when re-validating an existing booking). */
   excludeBookingId?: number
+  /** Treat inactive bundles as nonexistent (public callers). */
+  activeBundlesOnly?: boolean
 }
 
 /* ───────────────────────────── internals ───────────────────────────── */
 
 /** Longest range the public availability API accepts (one generated row per day). */
 export const MAX_RANGE_DAYS = 366
+
+/** Longest range anonymous storefront visitors may query (staff keep `MAX_RANGE_DAYS`). */
+export const PUBLIC_MAX_RANGE_DAYS = 90
+
+/** Name shown to the public for items that aren't in the public catalog (archived/deleted). */
+export const UNAVAILABLE_ITEM_NAME = 'Unavailable item'
+
+/**
+ * Public view of an availability check: shortfalls for items outside the public catalog
+ * (archived or deleted) keep their numbers but not their internal names.
+ */
+export const toPublicCheck = (
+  check: AvailabilityCheck,
+  publicItemIds: ReadonlySet<ItemId>,
+): AvailabilityCheck => ({
+  ...check,
+  shortfalls: check.shortfalls.map((s) =>
+    publicItemIds.has(s.itemId) ? s : { ...s, name: UNAVAILABLE_ITEM_NAME },
+  ),
+})
 
 /**
  * Index-friendly bounds for "the stored timestamp's UTC day is ≥ / ≤ `day`". Comparing the raw
@@ -183,12 +205,13 @@ type BundleComponentRow = {
 
 const getBundleComponents = async (
   db: Db,
-  filter: { activeOnly: true } | { ids: BundleId[] },
+  filter: { activeOnly: true } | { ids: BundleId[]; activeOnly?: boolean },
 ): Promise<BundleComponentRow[]> => {
-  const where =
-    'ids' in filter
-      ? sql`b.id IN (${sqlList(filter.ids)})`
-      : sql`COALESCE(b.is_active, false) = true`
+  const conditions = [
+    ...('ids' in filter ? [sql`b.id IN (${sqlList(filter.ids)})`] : []),
+    ...(filter.activeOnly ? [sql`COALESCE(b.is_active, false) = true`] : []),
+  ]
+  const where = sql.join(conditions, sql` AND `)
   const result = await rows(
     db,
     sql`
@@ -220,14 +243,27 @@ const getItemNames = async (
 
 /* ───────────────────────────── public API ───────────────────────────── */
 
-/** Item ids currently contained in the given bundles. */
-export async function getBundleItemIds(
+export type BundleContents = Map<BundleId, { itemId: ItemId; quantityPerBundle: number }[]>
+
+/**
+ * Current contents of the given bundles, in one query. Bundles that don't exist are absent
+ * from the map; an existing bundle with no items maps to `[]`.
+ */
+export async function getBundleContents(
   bundleIds: BundleId[],
   options?: AvailabilityOptions,
-): Promise<ItemId[]> {
-  if (bundleIds.length === 0) return []
-  const components = await getBundleComponents(await resolveDb(options), { ids: bundleIds })
-  return [...new Set(components.flatMap((c) => (c.itemId == null ? [] : [c.itemId])))]
+): Promise<BundleContents> {
+  const contents: BundleContents = new Map()
+  if (bundleIds.length === 0) return contents
+  const rows = await getBundleComponents(await resolveDb(options), { ids: bundleIds })
+  for (const c of rows) {
+    const parts = contents.get(c.bundleId) ?? []
+    if (c.itemId != null && c.quantityPerBundle > 0) {
+      parts.push({ itemId: c.itemId, quantityPerBundle: c.quantityPerBundle })
+    }
+    contents.set(c.bundleId, parts)
+  }
+  return contents
 }
 
 /**
@@ -393,7 +429,13 @@ export async function checkItemsAvailability(
     ...new Set(requestedItems.flatMap((l) => (l.bundleId != null ? [l.bundleId] : []))),
   ]
   // Sequential: one connection per transaction (see computeInventory).
-  const components = bundleIds.length > 0 ? await getBundleComponents(db, { ids: bundleIds }) : []
+  const components =
+    bundleIds.length > 0
+      ? await getBundleComponents(db, {
+          ids: bundleIds,
+          activeOnly: options?.activeBundlesOnly === true,
+        })
+      : []
 
   const foundBundles = new Set(components.map((c) => c.bundleId))
   const unknownBundle = bundleIds.find((id) => !foundBundles.has(id))

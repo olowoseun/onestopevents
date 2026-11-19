@@ -43,9 +43,14 @@ export const ItemMaintenance: CollectionConfig = {
 
         const itemId = relationId(merged.item)
         if (itemId !== undefined && typeof merged.quantity === 'number') {
-          const item = await req.payload
-            .findByID({ collection: 'items', id: itemId, depth: 0, req })
-            .catch(() => null)
+          // disableErrors: null only when the item doesn't exist; real DB errors still throw.
+          const item = await req.payload.findByID({
+            collection: 'items',
+            id: itemId,
+            depth: 0,
+            req,
+            disableErrors: true,
+          })
           if (!item) {
             errors.push({ path: 'item', message: 'Selected item does not exist.' })
           } else if (merged.quantity > item.totalOwned) {

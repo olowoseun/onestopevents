@@ -155,8 +155,13 @@ export const Bookings: CollectionConfig = {
     {
       type: 'row',
       fields: [
-        dayDateField('eventStartDate', { required: true, access: salesOrAdminWriteOnly }),
-        dayDateField('eventEndDate', { required: true, access: salesOrAdminWriteOnly }),
+        // Indexed for the dashboard's date filters (MTD revenue, quotes, logistics).
+        dayDateField('eventStartDate', {
+          required: true,
+          index: true,
+          access: salesOrAdminWriteOnly,
+        }),
+        dayDateField('eventEndDate', { required: true, index: true, access: salesOrAdminWriteOnly }),
       ],
     },
     {
@@ -282,7 +287,12 @@ export const Bookings: CollectionConfig = {
         { name: 'totalAmount', type: 'number', min: 0, admin: { readOnly: true } },
       ],
     },
-    { name: 'notes', type: 'textarea' },
+    {
+      // Deliberately writable by every staff role that can update the booking, including
+      // warehouse_manager (dispatch/return notes such as access codes or damage). See roles.ts.
+      name: 'notes',
+      type: 'textarea',
+    },
     {
       // Idempotency key for the seed script. Requests that enforce access can only set it on
       // create without a user and can never change it; trusted server code using

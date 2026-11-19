@@ -6,7 +6,8 @@ import type { User } from '@/payload-types'
  * RBAC matrix (see CLAUDE.md):
  * - super_admin:       full CRUD on everything, user management, pricing edits, hard deletes.
  * - warehouse_manager: read all; update `totalOwned` on Items; maintenance & booking status.
- *                      CANNOT edit pricing or delete records.
+ *                      May also edit booking `notes` (dispatch/return notes) on bookings it can
+ *                      update. CANNOT edit pricing or delete records.
  * - sales_agent:       read catalog; full CRUD on Customers (customers with bookings can't be
  *                      deleted by anyone); create/update quote/confirmed Bookings and delete
  *                      quotes. CANNOT edit Items stock/pricing, manage Users, or delete
