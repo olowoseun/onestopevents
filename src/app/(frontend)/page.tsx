@@ -1,12 +1,16 @@
 import React from 'react'
+import { getPayload } from 'payload'
 
-/** Placeholder until the public quote catalog is built. */
-export default function HomePage() {
-  return (
-    <div className="home">
-      <h1>OneStop Events</h1>
-      <p>Event equipment hire: chairs, tables, canopies, cutlery and cooking gear.</p>
-      <p className="muted">Our online quote catalog is coming soon.</p>
-    </div>
-  )
+import config from '@payload-config'
+import { Storefront } from '@/components/storefront/Storefront'
+import { toDay } from '@/lib/dates'
+import { getPublicCatalog } from '@/services/catalog'
+
+// Catalog reads hit the database: render per request (availability itself loads live).
+export const dynamic = 'force-dynamic'
+
+export default async function HomePage() {
+  const payload = await getPayload({ config })
+  const catalog = await getPublicCatalog(payload)
+  return <Storefront catalog={catalog} today={toDay(new Date())} />
 }
