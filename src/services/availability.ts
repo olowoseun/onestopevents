@@ -19,12 +19,12 @@
  * contents snapshotted on the line (`bookings_line_items_bundle_components_snapshot`), or the
  * bundle's current `bundleItems` for lines saved before snapshots existed.
  */
-import { APIError, getPayload, type Payload, type PayloadRequest } from 'payload'
+import { APIError, type Payload, type PayloadRequest } from 'payload'
 import { sql } from '@payloadcms/db-postgres'
 
-import config from '@payload-config'
 import { daysInRange, toDayRange } from '@/lib/dates'
-import { getDb, type Db } from '@/lib/db'
+import type { Db } from '@/lib/db'
+import { explodeLines, num, resolveDb, rows, sqlList, str, type DbOptions } from '@/lib/sql'
 import type { Bundle, Category, Item } from '@/payload-types'
 
 export type ItemId = Item['id']
@@ -80,36 +80,12 @@ export type Shortfall = { itemId: ItemId; name: string; requested: number; avail
 
 export type AvailabilityCheck = { isAvailable: boolean; shortfalls: Shortfall[] }
 
-export type AvailabilityOptions = {
-  /** Reuse an existing Payload instance (defaults to `req.payload` or `getPayload`). */
-  payload?: Payload
-  /** Run queries inside this request's DB transaction, if one is active. */
-  req?: PayloadRequest
+export type AvailabilityOptions = DbOptions & {
   /** Ignore this booking's own reservations (when re-validating an existing booking). */
   excludeBookingId?: number
 }
 
 /* ───────────────────────────── internals ───────────────────────────── */
-
-type Row = Record<string, unknown>
-
-const resolveDb = async ({ payload, req }: AvailabilityOptions = {}): Promise<Db> =>
-  getDb(payload ?? req?.payload ?? (await getPayload({ config })), req)
-
-const rows = async (db: Db, query: ReturnType<typeof sql>): Promise<Row[]> => {
-  const result = await db.execute(query)
-  return result.rows
-}
-
-const num = (value: unknown): number => {
-  const n = typeof value === 'number' ? value : Number(value ?? 0)
-  return Number.isFinite(n) ? n : 0
-}
-
-const str = (value: unknown): string => (value == null ? '' : String(value))
-
-/** Bundle contents captured on each booking line (see `bundleComponentsSnapshot`). */
-const SNAPSHOT_TABLE = sql.identifier('bookings_line_items_bundle_components_snapshot')
 
 /** Longest range the public availability API accepts (one generated row per day). */
 export const MAX_RANGE_DAYS = 366
@@ -122,8 +98,7 @@ export const MAX_RANGE_DAYS = 366
  *   (col AT TIME ZONE 'UTC')::date <= day  ⇔  col <  utcDayAfter(day)
  */
 export const utcDayStart = (day: string) => sql`(${day}::date::timestamp AT TIME ZONE 'UTC')`
-export const utcDayAfter = (day: string) =>
-  sql`((${day}::date + 1)::timestamp AT TIME ZONE 'UTC')`
+export const utcDayAfter = (day: string) => sql`((${day}::date + 1)::timestamp AT TIME ZONE 'UTC')`
 
 type PeakUsage = { reserved: number; maintenance: number; peakDate: string }
 
@@ -143,17 +118,8 @@ const getPeakUsage = async (
 ): Promise<Map<ItemId, PeakUsage>> => {
   const { excludeBookingId, itemIds } = options
   if (itemIds && itemIds.length === 0) return new Map()
-  const statuses = sql.join(
-    RESERVING_STATUSES.map((s) => sql`${s}`),
-    sql`, `,
-  )
   const exclude = excludeBookingId === undefined ? sql`` : sql`AND b.id <> ${excludeBookingId}`
-  const onlyItems = itemIds
-    ? sql`WHERE u.item_id IN (${sql.join(
-        itemIds.map((id) => sql`${id}`),
-        sql`, `,
-      )})`
-    : sql``
+  const onlyItems = itemIds ? sql`WHERE u.item_id IN (${sqlList(itemIds)})` : sql``
 
   const result = await rows(
     db,
@@ -168,26 +134,16 @@ const getPeakUsage = async (
                (b.blocked_end_date   AT TIME ZONE 'UTC')::date AS e
         FROM bookings_line_items li
         JOIN bookings b ON b.id = li._parent_id
-        WHERE b.status::text IN (${statuses})
+        WHERE b.status IN (${sqlList(RESERVING_STATUSES)})
           AND b.blocked_start_date < ${utcDayAfter(end)}
           AND b.blocked_end_date  >= ${utcDayStart(start)}
           ${exclude}
       ),
+      exploded AS (${explodeLines('active_lines')}),
       usage AS (
-        SELECT al.item_id, al.quantity AS res, 0 AS mnt, al.s, al.e
-        FROM active_lines al
-        WHERE al.line_type::text = 'item' AND al.item_id IS NOT NULL
-        UNION ALL
-        SELECT cs.item_id, al.quantity * cs.quantity_per_bundle, 0, al.s, al.e
-        FROM active_lines al
-        JOIN ${SNAPSHOT_TABLE} cs ON cs._parent_id = al.line_id
-        WHERE al.line_type::text = 'bundle'
-        UNION ALL
-        SELECT bi.item_id, al.quantity * bi.quantity_per_bundle, 0, al.s, al.e
-        FROM active_lines al
-        JOIN bundles_bundle_items bi ON bi._parent_id = al.bundle_id
-        WHERE al.line_type::text = 'bundle'
-          AND NOT EXISTS (SELECT 1 FROM ${SNAPSHOT_TABLE} cs WHERE cs._parent_id = al.line_id)
+        SELECT x.item_id, x.units AS res, 0 AS mnt, al.s, al.e
+        FROM exploded x
+        JOIN active_lines al ON al.line_id = x.line_id
         UNION ALL
         SELECT m.item_id, 0, m.quantity,
                (m.start_date AT TIME ZONE 'UTC')::date,
@@ -231,10 +187,7 @@ const getBundleComponents = async (
 ): Promise<BundleComponentRow[]> => {
   const where =
     'ids' in filter
-      ? sql`b.id IN (${sql.join(
-          filter.ids.map((id) => sql`${id}`),
-          sql`, `,
-        )})`
+      ? sql`b.id IN (${sqlList(filter.ids)})`
       : sql`COALESCE(b.is_active, false) = true`
   const result = await rows(
     db,
@@ -261,13 +214,7 @@ const getItemNames = async (
   ids: ItemId[],
 ): Promise<Map<ItemId, { sku: string; name: string }>> => {
   if (ids.length === 0) return new Map()
-  const result = await rows(
-    db,
-    sql`SELECT id, sku, name FROM items WHERE id IN (${sql.join(
-      ids.map((id) => sql`${id}`),
-      sql`, `,
-    )})`,
-  )
+  const result = await rows(db, sql`SELECT id, sku, name FROM items WHERE id IN (${sqlList(ids)})`)
   return new Map(result.map((r) => [num(r.id), { sku: str(r.sku), name: str(r.name) }]))
 }
 
@@ -314,12 +261,7 @@ async function computeInventory(
   const itemIds = options?.itemIds
   if (itemIds && itemIds.length === 0) return []
   const db = await resolveDb(options)
-  const onlyItems = itemIds
-    ? sql`AND id IN (${sql.join(
-        itemIds.map((id) => sql`${id}`),
-        sql`, `,
-      )})`
-    : sql``
+  const onlyItems = itemIds ? sql`AND id IN (${sqlList(itemIds)})` : sql``
 
   // Sequential on purpose: inside a transaction both queries share one connection, and
   // concurrent queries on one pg client are deprecated (removed in pg 9).
@@ -517,10 +459,7 @@ export async function assertNoOverAllocation(
   if (usage.size === 0) return
   const items = await rows(
     db,
-    sql`SELECT id, name, total_owned FROM items WHERE id IN (${sql.join(
-      ids.map((id) => sql`${id}`),
-      sql`, `,
-    )})`,
+    sql`SELECT id, name, total_owned FROM items WHERE id IN (${sqlList(ids)})`,
   )
   const problems = items.flatMap((r) => {
     const peak = usage.get(num(r.id))

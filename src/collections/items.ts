@@ -1,6 +1,7 @@
 import type { Access, CollectionConfig } from 'payload'
 
 import {
+  fieldIsStaff,
   hasRole,
   isSuperAdmin,
   isWarehouseOrAdmin,
@@ -101,7 +102,8 @@ export const Items: CollectionConfig = {
       required: true,
       min: 0,
       validate: integerValidate,
-      access: warehouseOrAdminWriteOnly,
+      // Internal stock: the public sees availability (via the availability action), not counts.
+      access: { ...warehouseOrAdminWriteOnly, read: fieldIsStaff },
       admin: {
         description:
           'Physical units owned. Never adjust for bookings; availability is calculated by date.',
@@ -117,7 +119,7 @@ export const Items: CollectionConfig = {
           type: 'number',
           required: true,
           min: 0,
-          access: superAdminWriteOnly,
+          access: { ...superAdminWriteOnly, read: fieldIsStaff },
         },
       ],
     },

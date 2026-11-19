@@ -50,6 +50,9 @@ export const isSalesOrAdmin: Access = ({ req: { user } }) =>
 
 /* ---------- Field-level access (boolean only) ---------- */
 
+/** Any signed-in staff member (use as `read` to hide internal fields from the public). */
+export const fieldIsStaff: FieldAccess = ({ req: { user } }) => hasRole(user, ...ROLES)
+
 export const fieldIsSuperAdmin: FieldAccess = ({ req: { user } }) => hasRole(user, 'super_admin')
 
 export const fieldIsWarehouseOrAdmin: FieldAccess = ({ req: { user } }) =>

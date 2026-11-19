@@ -8,24 +8,29 @@
  * These functions do NOT enforce access control. Callers decide what each role may see
  * (see `src/components/admin/RentalDashboard.tsx`).
  */
-import { getPayload, type Payload, type PayloadRequest } from 'payload'
+import type { PayloadRequest } from 'payload'
 import { sql } from '@payloadcms/db-postgres'
 
-import config from '@payload-config'
 import { hasRole, ROLES } from '@/access/roles'
 import { addDays, daysInRange, toDay } from '@/lib/dates'
-import { getDb, type Db } from '@/lib/db'
+import {
+  explodeLines,
+  num,
+  resolveDb,
+  rows,
+  sqlList,
+  str,
+  type DbOptions,
+  type Row,
+  type SqlFragment,
+} from '@/lib/sql'
 import type { Booking, Category } from '@/payload-types'
 import { MAX_RANGE_DAYS, RESERVING_STATUSES, utcDayAfter, utcDayStart } from './availability'
 import { rentalDays, roundMoney } from './pricing'
 
 /* ───────────────────────────── types ───────────────────────────── */
 
-export type AnalyticsOptions = {
-  /** Reuse an existing Payload instance (defaults to `req.payload` or `getPayload`). */
-  payload?: Payload
-  /** Run queries inside this request's DB transaction, if one is active. */
-  req?: PayloadRequest
+export type AnalyticsOptions = DbOptions & {
   /** The day treated as "today" (`YYYY-MM-DD` or ISO). Defaults to the current UTC day. */
   referenceDate?: string
 }
@@ -78,21 +83,6 @@ export type LogisticsEvent = {
 
 /* ───────────────────────────── internals ───────────────────────────── */
 
-type Row = Record<string, unknown>
-
-const resolveDb = async ({ payload, req }: AnalyticsOptions = {}): Promise<Db> =>
-  getDb(payload ?? req?.payload ?? (await getPayload({ config })), req)
-
-const rows = async (db: Db, query: ReturnType<typeof sql>): Promise<Row[]> =>
-  (await db.execute(query)).rows
-
-const num = (value: unknown): number => {
-  const n = typeof value === 'number' ? value : Number(value ?? 0)
-  return Number.isFinite(n) ? n : 0
-}
-
-const str = (value: unknown): string => (value == null ? '' : String(value))
-
 const optionalStr = (value: unknown): string | null => {
   const s = str(value).trim()
   return s === '' ? null : s
@@ -113,14 +103,8 @@ const overlapDays = (aStart: string, aEnd: string, bStart: string, bEnd: string)
   return end < start ? 0 : daysInRange(start, end)
 }
 
-const sqlList = (values: readonly (string | number)[]) =>
-  sql.join(
-    values.map((v) => sql`${v}`),
-    sql`, `,
-  )
-
 /** UTC calendar day of a timestamp column, as `YYYY-MM-DD` text. */
-const dayOf = (column: ReturnType<typeof sql>) =>
+const dayOf = (column: SqlFragment) =>
   sql`to_char((${column} AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD')`
 
 /** Bookings that count as earned revenue. */
@@ -138,21 +122,22 @@ export async function getDashboardKPIs(
   const monthEnd = addDays(`${addDays(monthStart, 31).slice(0, 7)}-01`, -1)
   const db = await resolveDb(options)
 
+  // One pass over bookings; each KPI's condition sits next to its aggregate.
+  const isMonthRevenue = sql`b.status IN (${sqlList(REVENUE_STATUSES)})
+    AND b.event_start_date >= ${utcDayStart(monthStart)}
+    AND b.event_start_date <  ${utcDayAfter(monthEnd)}`
+  const isPendingQuote = sql`b.status = 'quote' AND b.event_start_date >= ${utcDayStart(day)}`
   const [r = {}] = await rows(
     db,
     sql`
       SELECT
-        (SELECT COALESCE(SUM(b.subtotal), 0) FROM bookings b
-          WHERE b.status::text IN (${sqlList(REVENUE_STATUSES)})
-            AND b.event_start_date >= ${utcDayStart(monthStart)}
-            AND b.event_start_date <  ${utcDayAfter(monthEnd)}) AS mtd_revenue,
-        (SELECT COUNT(*) FROM bookings b WHERE b.status::text = 'dispatched') AS active_rentals,
-        (SELECT COUNT(*) FROM bookings b
-          WHERE b.status::text = 'quote' AND b.event_start_date >= ${utcDayStart(day)}) AS quote_count,
-        (SELECT COALESCE(SUM(b.subtotal), 0) FROM bookings b
-          WHERE b.status::text = 'quote' AND b.event_start_date >= ${utcDayStart(day)}) AS quote_value,
+        COALESCE(SUM(b.subtotal) FILTER (WHERE ${isMonthRevenue}), 0) AS mtd_revenue,
+        COUNT(*) FILTER (WHERE b.status = 'dispatched')               AS active_rentals,
+        COUNT(*) FILTER (WHERE ${isPendingQuote})                     AS quote_count,
+        COALESCE(SUM(b.subtotal) FILTER (WHERE ${isPendingQuote}), 0) AS quote_value,
         (SELECT COUNT(*) FROM item_maintenance m
-          WHERE COALESCE(m.is_resolved, false) = false) AS maintenance_alerts
+          WHERE COALESCE(m.is_resolved, false) = false)               AS maintenance_alerts
+      FROM bookings b
     `,
   )
 
@@ -189,8 +174,6 @@ export async function getCategoryUtilization(
   const windowStart = today(options?.referenceDate)
   const windowEnd = addDays(windowStart, daysWindow - 1)
   const db = await resolveDb(options)
-  const statuses = sqlList(RESERVING_STATUSES)
-  const snapshotTable = sql.identifier('bookings_line_items_bundle_components_snapshot')
 
   // Sequential: inside a transaction both queries share one connection.
   const categoryRows = await rows(
@@ -217,26 +200,11 @@ export async function getCategoryUtilization(
                ${dayOf(sql`b.event_end_date`)} AS event_end
         FROM bookings_line_items li
         JOIN bookings b ON b.id = li._parent_id
-        WHERE b.status::text IN (${statuses})
+        WHERE b.status IN (${sqlList(RESERVING_STATUSES)})
           AND b.blocked_start_date <  ${utcDayAfter(windowEnd)}
           AND b.blocked_end_date   >= ${utcDayStart(windowStart)}
       ),
-      components AS (
-        SELECT l.line_id, l.item_id, l.quantity AS units
-        FROM lines l
-        WHERE l.line_type::text = 'item' AND l.item_id IS NOT NULL
-        UNION ALL
-        SELECT l.line_id, cs.item_id, l.quantity * cs.quantity_per_bundle
-        FROM lines l
-        JOIN ${snapshotTable} cs ON cs._parent_id = l.line_id
-        WHERE l.line_type::text = 'bundle'
-        UNION ALL
-        SELECT l.line_id, bi.item_id, l.quantity * bi.quantity_per_bundle
-        FROM lines l
-        JOIN bundles_bundle_items bi ON bi._parent_id = l.bundle_id
-        WHERE l.line_type::text = 'bundle'
-          AND NOT EXISTS (SELECT 1 FROM ${snapshotTable} cs WHERE cs._parent_id = l.line_id)
-      )
+      components AS (${explodeLines('lines')})
       SELECT l.line_id, l.line_total, l.blocked_start, l.blocked_end, l.event_start, l.event_end,
              c.units, i.category_id, COALESCE(i.daily_rate, 0) AS daily_rate,
              COALESCE(i.is_archived, false) AS is_archived
@@ -255,7 +223,9 @@ export async function getCategoryUtilization(
   const byLine = new Map<string, Row[]>()
   for (const r of componentRows) {
     const key = str(r.line_id)
-    byLine.set(key, [...(byLine.get(key) ?? []), r])
+    const group = byLine.get(key)
+    if (group) group.push(r)
+    else byLine.set(key, [r])
   }
 
   for (const components of byLine.values()) {
@@ -274,7 +244,8 @@ export async function getCategoryUtilization(
 
     components.forEach((c, index) => {
       const categoryId = num(c.category_id)
-      if (totalWeight > 0) add(revenue, categoryId, (lineRevenue * (weights[index] ?? 0)) / totalWeight)
+      if (totalWeight > 0)
+        add(revenue, categoryId, (lineRevenue * (weights[index] ?? 0)) / totalWeight)
       if (c.is_archived !== true) {
         const days = overlapDays(str(c.blocked_start), str(c.blocked_end), windowStart, windowEnd)
         add(booked, categoryId, num(c.units) * days)
@@ -323,7 +294,7 @@ export async function getUpcomingLogistics(
   const windowEnd = addDays(windowStart, daysAhead)
   const db = await resolveDb(options)
 
-  const inWindow = (column: ReturnType<typeof sql>) =>
+  const inWindow = (column: SqlFragment) =>
     sql`(${column} >= ${utcDayStart(windowStart)} AND ${column} < ${utcDayAfter(windowEnd)})`
 
   const bookingRows = await rows(
@@ -335,10 +306,10 @@ export async function getUpcomingLogistics(
              c.full_name, c.company_name
       FROM bookings b
       LEFT JOIN customers c ON c.id = b.customer_id
-      WHERE b.status::text IN (${sqlList(RESERVING_STATUSES)})
+      WHERE b.status IN (${sqlList(RESERVING_STATUSES)})
         AND (${inWindow(sql`b.event_start_date`)}
           OR ${inWindow(sql`b.event_end_date`)}
-          OR (b.status::text = 'dispatched' AND b.event_end_date < ${utcDayStart(windowStart)}))
+          OR (b.status = 'dispatched' AND b.event_end_date < ${utcDayStart(windowStart)}))
     `,
   )
   if (bookingRows.length === 0) return []
@@ -394,8 +365,7 @@ export async function getUpcomingLogistics(
   }
 
   return events.sort((a, b) => {
-    const overdue =
-      Number(b.type === 'OVERDUE_PICKUP') - Number(a.type === 'OVERDUE_PICKUP')
+    const overdue = Number(b.type === 'OVERDUE_PICKUP') - Number(a.type === 'OVERDUE_PICKUP')
     return (
       overdue ||
       a.date.localeCompare(b.date) ||
@@ -437,10 +407,16 @@ export async function getRentalDashboardData(
   const canViewRevenue = hasRole(user ?? null, 'super_admin')
   const { utilizationDays = 30, logisticsDays = 7, ...analytics } = options
 
-  // Sequential: inside a transaction all queries share one connection.
-  const kpis = await getDashboardKPIs(analytics.referenceDate, analytics)
-  const utilization = await getCategoryUtilization(utilizationDays, analytics)
-  const logistics = await getUpcomingLogistics(logisticsDays, analytics)
+  const queries = [
+    () => getDashboardKPIs(analytics.referenceDate, analytics),
+    () => getCategoryUtilization(utilizationDays, analytics),
+    () => getUpcomingLogistics(logisticsDays, analytics),
+  ] as const
+  // A transaction has one pg connection (concurrent queries on it are deprecated), so only
+  // run in parallel on the pool, which is the normal case for the admin page.
+  const [kpis, utilization, logistics] = analytics.req?.transactionID
+    ? ([await queries[0](), await queries[1](), await queries[2]()] as const)
+    : await Promise.all([queries[0](), queries[1](), queries[2]()])
 
   return {
     canViewRevenue,
