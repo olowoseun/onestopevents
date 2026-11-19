@@ -1,0 +1,254 @@
+// Rental dashboard. Uses only Payload theme variables so light/dark admin themes both work.
+.rental-dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--base) * 0.75);
+  margin-bottom: calc(var(--base) * 2);
+
+  h3 {
+    margin: 0;
+    font-size: 1rem;
+  }
+
+  a {
+    color: inherit;
+  }
+
+  &__kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: calc(var(--base) * 0.75);
+  }
+
+  &__row {
+    display: grid;
+    grid-template-columns: minmax(0, 3fr) minmax(220px, 1fr);
+    gap: calc(var(--base) * 0.75);
+  }
+
+  &__card {
+    display: flex;
+    flex-direction: column;
+    gap: calc(var(--base) * 0.4);
+    min-width: 0;
+    padding: calc(var(--base) * 0.8);
+    background: var(--theme-elevation-50);
+    border: 1px solid var(--theme-elevation-100);
+    border-radius: var(--style-radius-m, 4px);
+  }
+
+  &__card-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: calc(var(--base) * 0.5);
+  }
+
+  &__muted {
+    color: var(--theme-elevation-500);
+    font-size: 0.8125rem;
+  }
+
+  &__nowrap {
+    white-space: nowrap;
+  }
+
+  // ── KPI cards ──
+  &__kpi-label {
+    color: var(--theme-elevation-600);
+    font-size: 0.8125rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  &__kpi-value {
+    font-size: 1.75rem;
+    font-weight: 600;
+    line-height: 1.2;
+    color: var(--theme-text);
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__kpi--link {
+    text-decoration: none;
+    transition: border-color 0.15s ease;
+
+    &:hover,
+    &:focus-visible {
+      border-color: var(--theme-elevation-400);
+    }
+  }
+
+  &__kpi--warning &__kpi-value {
+    color: var(--theme-warning-600);
+  }
+
+  // ── chart ──
+  &__chart {
+    width: 100%;
+    min-height: 280px;
+
+    .recharts-cartesian-grid line {
+      stroke: var(--theme-elevation-150);
+    }
+
+    .recharts-cartesian-axis-line {
+      stroke: var(--theme-elevation-200);
+    }
+
+    .recharts-cartesian-axis-tick-value {
+      fill: var(--theme-elevation-600);
+      font-size: 12px;
+    }
+
+    .recharts-legend-icon {
+      display: none;
+    }
+  }
+
+  &__bar--utilization path,
+  &__swatch--utilization {
+    fill: var(--theme-success-500);
+    background: var(--theme-success-500);
+  }
+
+  &__bar--revenue path,
+  &__swatch--revenue {
+    fill: var(--theme-elevation-400);
+    background: var(--theme-elevation-400);
+  }
+
+  &__chart-cursor {
+    fill: var(--theme-elevation-100);
+  }
+
+  &__legend-text {
+    color: var(--theme-elevation-700);
+    font-size: 0.8125rem;
+  }
+
+  &__tooltip {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 8px 10px;
+    background: var(--theme-elevation-0);
+    border: 1px solid var(--theme-elevation-150);
+    border-radius: var(--style-radius-m, 4px);
+    box-shadow: 0 4px 12px rgb(0 0 0 / 0.12);
+    color: var(--theme-text);
+    font-size: 0.8125rem;
+  }
+
+  &__swatch {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 2px;
+  }
+
+  // ── quick actions ──
+  &__actions {
+    gap: calc(var(--base) * 0.5);
+  }
+
+  &__action {
+    display: block;
+    padding: calc(var(--base) * 0.5) calc(var(--base) * 0.6);
+    border: 1px solid var(--theme-elevation-150);
+    border-radius: var(--style-radius-m, 4px);
+    background: var(--theme-elevation-0);
+    font-weight: 500;
+    text-decoration: none;
+
+    &:hover,
+    &:focus-visible {
+      background: var(--theme-elevation-100);
+    }
+  }
+
+  // ── logistics table ──
+  &__table-wrap {
+    overflow-x: auto;
+  }
+
+  &__table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.875rem;
+
+    th,
+    td {
+      padding: 8px 10px;
+      text-align: left;
+      vertical-align: top;
+      border-bottom: 1px solid var(--theme-elevation-100);
+    }
+
+    th {
+      color: var(--theme-elevation-600);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: 0;
+    }
+
+    td a {
+      font-weight: 500;
+      text-decoration: underline;
+      text-underline-offset: 2px;
+    }
+  }
+
+  &__row--overdue td {
+    background: var(--theme-error-50);
+  }
+
+  &__address {
+    white-space: pre-line;
+    min-width: 160px;
+  }
+
+  &__badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  &__badge--overdue_pickup {
+    background: var(--theme-error-100);
+    color: var(--theme-error-700);
+  }
+
+  &__badge--dispatch {
+    background: var(--theme-success-100);
+    color: var(--theme-success-700);
+  }
+
+  &__badge--pickup {
+    background: var(--theme-warning-100);
+    color: var(--theme-warning-700);
+  }
+
+  @media (max-width: 1024px) {
+    &__kpis {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    &__row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+
+  @media (max-width: 560px) {
+    &__kpis {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}

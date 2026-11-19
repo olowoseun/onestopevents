@@ -21,6 +21,10 @@ const dirname = path.dirname(filename)
 export default buildConfig({
   admin: {
     user: Users.slug,
+    components: {
+      // Rental KPIs, utilization and logistics above Payload's own collection cards.
+      beforeDashboard: ['/components/admin/RentalDashboard#RentalDashboard'],
+    },
     importMap: {
       baseDir: path.resolve(dirname),
     },
