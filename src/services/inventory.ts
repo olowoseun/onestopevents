@@ -14,6 +14,7 @@ import { APIError, type PayloadRequest } from 'payload'
 import { toDay } from '@/lib/dates'
 import { requireTransactionDb } from '@/lib/db'
 import { relationId } from '@/lib/relations'
+import { explodeLines, sqlList } from '@/lib/sql'
 import type { Item, ItemMaintenance } from '@/payload-types'
 import { assertNoOverAllocation, RESERVING_STATUSES, utcDayStart } from './availability'
 import { lockItems } from './locks'
@@ -40,12 +41,6 @@ export const itemArchived = (
 ): boolean =>
   originalDoc !== undefined && data.isArchived === true && originalDoc.isArchived !== true
 
-const reservingStatuses = () =>
-  sql.join(
-    RESERVING_STATUSES.map((s) => sql`${s}`),
-    sql`, `,
-  )
-
 /**
  * Archived items count as unavailable, so archiving one that confirmed bookings still need
  * (directly or inside a bundle) would strand those bookings. Throws a 409 naming them.
@@ -57,25 +52,20 @@ export async function assertNotReservedInFuture(
   const db = await requireTransactionDb(req.payload, req)
   const today = toDay(new Date())
   const result = await db.execute(sql`
-    SELECT DISTINCT b.booking_number
-    FROM bookings b
-    JOIN bookings_line_items li ON li._parent_id = b.id
-    WHERE b.status::text IN (${reservingStatuses()})
-      AND b.blocked_end_date >= ${utcDayStart(today)}
-      AND (
-        (li.line_type::text = 'item' AND li.item_id = ${itemId})
-        OR (li.line_type::text = 'bundle' AND EXISTS (
-          SELECT 1 FROM bookings_line_items_bundle_components_snapshot cs
-          WHERE cs._parent_id = li.id AND cs.item_id = ${itemId}))
-        OR (li.line_type::text = 'bundle'
-          AND NOT EXISTS (
-            SELECT 1 FROM bookings_line_items_bundle_components_snapshot cs
-            WHERE cs._parent_id = li.id)
-          AND EXISTS (
-            SELECT 1 FROM bundles_bundle_items bi
-            WHERE bi._parent_id = li.bundle_id AND bi.item_id = ${itemId}))
-      )
-    ORDER BY b.booking_number
+    WITH lines AS (
+      SELECT li.id AS line_id, li.line_type, li.item_id, li.bundle_id, li.quantity,
+             b.booking_number
+      FROM bookings_line_items li
+      JOIN bookings b ON b.id = li._parent_id
+      WHERE b.status IN (${sqlList(RESERVING_STATUSES)})
+        AND b.blocked_end_date >= ${utcDayStart(today)}
+    ),
+    exploded AS (${explodeLines('lines')})
+    SELECT DISTINCT l.booking_number
+    FROM exploded x
+    JOIN lines l ON l.line_id = x.line_id
+    WHERE x.item_id = ${itemId}
+    ORDER BY l.booking_number
   `)
   const numbers = result.rows.map((r) => String(r.booking_number))
   if (numbers.length > 0) {
@@ -97,7 +87,7 @@ export async function assertStockCoversFuture(req: PayloadRequest, itemId: numbe
   const result = await db.execute(sql`
     SELECT to_char(GREATEST(
       (SELECT MAX((blocked_end_date AT TIME ZONE 'UTC')::date) FROM bookings
-        WHERE status::text IN (${reservingStatuses()})),
+        WHERE status IN (${sqlList(RESERVING_STATUSES)})),
       (SELECT MAX((end_date AT TIME ZONE 'UTC')::date) FROM item_maintenance
         WHERE COALESCE(is_resolved, false) = false)
     ), 'YYYY-MM-DD') AS horizon

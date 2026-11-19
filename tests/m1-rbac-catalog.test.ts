@@ -8,6 +8,7 @@
  * (the rest of the update succeeds), so those cases assert the stored value is unchanged.
  */
 import type { Payload } from 'payload'
+import sharp from 'sharp'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import {
@@ -291,5 +292,99 @@ describe('Bundles: creation rules', () => {
     const item = await createTestItem()
     const bundle = await createBundle([{ item: item.id, quantityPerBundle: 2 }])
     expect(bundle.bundleItems).toHaveLength(1)
+  })
+})
+
+describe('Items: internal fields are hidden from the public', () => {
+  it('unauthenticated reads omit totalOwned and replacementCost but keep pricing', async () => {
+    const item = await createTestItem({ totalOwned: 42, replacementCost: 80, dailyRate: 7 })
+    const doc = await payload.findByID({ collection: 'items', id: item.id, ...as(undefined) })
+    expect(doc.dailyRate).toBe(7)
+    expect(doc).not.toHaveProperty('totalOwned')
+    expect(doc).not.toHaveProperty('replacementCost')
+  })
+
+  it.each([
+    ['super_admin', (): TestUser | undefined => superAdmin],
+    ['warehouse_manager', (): TestUser | undefined => warehouse],
+    ['sales_agent', (): TestUser | undefined => sales],
+  ] as const)('%s can read them', async (_role, user) => {
+    const item = await createTestItem({ totalOwned: 42, replacementCost: 80 })
+    const doc = await payload.findByID({ collection: 'items', id: item.id, ...as(user()) })
+    expect(doc).toMatchObject({ totalOwned: 42, replacementCost: 80 })
+  })
+})
+
+describe('Media: only super_admin manages files', () => {
+  const png = async () => {
+    const data = await sharp({
+      create: { width: 1, height: 1, channels: 3, background: '#ffffff' },
+    })
+      .png()
+      .toBuffer()
+    return { data, mimetype: 'image/png', name: 'rbac-test.png', size: data.length }
+  }
+
+  it('super_admin can upload, update and delete; the public can read', async () => {
+    const media = await payload.create({
+      collection: 'media',
+      data: { alt: 'Test image' },
+      file: await png(),
+      ...as(superAdmin),
+    })
+    const read = await payload.findByID({ collection: 'media', id: media.id, ...as(undefined) })
+    expect(read.alt).toBe('Test image')
+
+    const updated = await payload.update({
+      collection: 'media',
+      id: media.id,
+      data: { alt: 'Renamed' },
+      ...as(superAdmin),
+    })
+    expect(updated.alt).toBe('Renamed')
+
+    await payload.delete({ collection: 'media', id: media.id, ...as(superAdmin) })
+    const { totalDocs } = await payload.count({
+      collection: 'media',
+      where: { id: { equals: media.id } },
+    })
+    expect(totalDocs).toBe(0)
+  })
+
+  it.each([
+    ['warehouse_manager', (): TestUser | undefined => warehouse],
+    ['sales_agent', (): TestUser | undefined => sales],
+    ['unauthenticated', (): TestUser | undefined => undefined],
+  ] as const)('%s cannot upload, update or delete', async (_role, user) => {
+    const error = await expectApiError(
+      payload.create({
+        collection: 'media',
+        data: { alt: 'Nope' },
+        file: await png(),
+        ...as(user()),
+      }),
+    )
+    expect(error.status).toBe(403)
+
+    const media = await payload.create({
+      collection: 'media',
+      data: { alt: 'Owned by admin' },
+      file: await png(),
+      ...as(superAdmin),
+    })
+    try {
+      const updateError = await expectApiError(
+        payload.update({ collection: 'media', id: media.id, data: { alt: 'x' }, ...as(user()) }),
+      )
+      expect(updateError.status).toBe(403)
+      const deleteError = await expectApiError(
+        payload.delete({ collection: 'media', id: media.id, ...as(user()) }),
+      )
+      expect(deleteError.status).toBe(403)
+      const stored = await payload.findByID({ collection: 'media', id: media.id })
+      expect(stored.alt).toBe('Owned by admin')
+    } finally {
+      await payload.delete({ collection: 'media', id: media.id, overrideAccess: true })
+    }
   })
 })
