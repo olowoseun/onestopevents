@@ -31,7 +31,19 @@ export const Customers: CollectionConfig = {
     {
       type: 'row',
       fields: [
-        { name: 'email', type: 'email', required: true, unique: true, index: true },
+        {
+          name: 'email',
+          type: 'email',
+          required: true,
+          unique: true,
+          index: true,
+          // Stored trimmed + lowercase, so uniqueness (and public quote lookups) ignore case.
+          hooks: {
+            beforeValidate: [
+              ({ value }) => (typeof value === 'string' ? value.trim().toLowerCase() : value),
+            ],
+          },
+        },
         { name: 'phone', type: 'text', required: true },
       ],
     },

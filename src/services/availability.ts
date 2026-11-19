@@ -92,8 +92,7 @@ export type AvailabilityOptions = DbOptions & {
 /** Longest range the public availability API accepts (one generated row per day). */
 export const MAX_RANGE_DAYS = 366
 
-/** Longest range anonymous storefront visitors may query (staff keep `MAX_RANGE_DAYS`). */
-export const PUBLIC_MAX_RANGE_DAYS = 90
+export { PUBLIC_MAX_EVENT_DAYS, PUBLIC_MAX_RANGE_DAYS } from '@/lib/public-limits'
 
 /** Name shown to the public for items that aren't in the public catalog (archived/deleted). */
 export const UNAVAILABLE_ITEM_NAME = 'Unavailable item'
