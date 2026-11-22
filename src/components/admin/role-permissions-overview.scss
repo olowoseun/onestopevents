@@ -1,0 +1,74 @@
+// Roles comparison matrix. Uses only Payload theme variables so light/dark themes both work.
+.role-permissions-overview {
+  margin-bottom: calc(var(--base) * 1.5);
+  background: var(--theme-elevation-50);
+  border: 1px solid var(--theme-elevation-100);
+  border-radius: var(--style-radius-m, 4px);
+
+  &__summary {
+    cursor: pointer;
+    padding: calc(var(--base) * 0.6) calc(var(--base) * 0.8);
+    font-weight: 600;
+  }
+
+  &__scroll {
+    overflow-x: auto;
+    padding: 0 calc(var(--base) * 0.8) calc(var(--base) * 0.8);
+  }
+
+  &__table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+
+    th,
+    td {
+      padding: calc(var(--base) * 0.3) calc(var(--base) * 0.5);
+      border-bottom: 1px solid var(--theme-elevation-100);
+      text-align: center;
+      white-space: nowrap;
+    }
+
+    th[scope='row'],
+    thead th:first-child {
+      text-align: left;
+      font-weight: normal;
+    }
+
+    thead th {
+      font-weight: 600;
+      vertical-align: bottom;
+    }
+
+    a {
+      color: inherit;
+    }
+  }
+
+  &__section th {
+    padding-top: calc(var(--base) * 0.6);
+    text-align: left;
+    font-weight: 600;
+    color: var(--theme-elevation-600);
+    text-transform: uppercase;
+    font-size: 0.75rem;
+    letter-spacing: 0.03em;
+  }
+
+  &__tag {
+    display: block;
+    margin-top: 2px;
+    font-size: 0.6875rem;
+    font-weight: normal;
+    color: var(--theme-elevation-500);
+  }
+
+  &__yes {
+    color: var(--theme-success-500);
+    font-weight: 600;
+  }
+
+  &__no {
+    color: var(--theme-elevation-400);
+  }
+}

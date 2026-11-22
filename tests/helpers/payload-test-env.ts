@@ -3,7 +3,8 @@
  *
  * - `getTestPayload()` initializes Payload once per test file, only after proving DATABASE_URL
  *   is the marked test database (see `assert-test-database.ts`).
- * - `resetTestDatabase()` deletes test data in dependency order so suites are deterministic.
+ * - `resetTestDatabase()` deletes test data in dependency order so suites are deterministic,
+ *   and restores the built-in roles' default permissions.
  * - `createTest*` factories build fixtures with `overrideAccess: true`.
  * - `restRequest()` calls the real REST API (auth, access control and hooks end to end).
  * - `testDay()` gives stable, always-future dates for the scenarios in the specs.
@@ -15,8 +16,15 @@ import { APIError, getPayload, type CollectionSlug, type Payload } from 'payload
 
 import { getDb } from '@/lib/db'
 import { addDays, toDay, toDayNoonISO } from '@/lib/dates'
-import type { Booking, Bundle, Category, Customer, Item, User } from '@/payload-types'
+import {
+  buildPermissionMatrix,
+  isSystemRoleSlug,
+  type PartialPermissionMatrix,
+  type SystemRoleSlug,
+} from '@/access/permissions'
+import type { Booking, Bundle, Category, Customer, Item, Role, User } from '@/payload-types'
 import { computeBlockedDates } from '@/services/bookings'
+import { ensureSystemRoles } from '@/services/roles'
 import {
   assertMarker,
   assertTestDatabase,
@@ -102,6 +110,22 @@ export async function resetTestDatabase(): Promise<void> {
     await deleteEach(payload, collection, { id: { greater_than: 0 } })
   }
   await deleteEach(payload, 'users', { email: { like: TEST_EMAIL_DOMAIN } })
+
+  // Custom roles left behind by tests (still-assigned ones can't be deleted; keep those).
+  const { docs: customRoles } = await payload.find({
+    collection: 'roles',
+    where: { isSystemRole: { not_equals: true } },
+    depth: 0,
+    pagination: false,
+    overrideAccess: true,
+  })
+  for (const role of customRoles) {
+    const { totalDocs } = await payload.count({ collection: 'users', where: { role: { equals: role.id } } })
+    if (totalDocs === 0) await payload.delete({ collection: 'roles', id: role.id, overrideAccess: true })
+  }
+  // Built-in roles back to their default matrices, in case a test changed them.
+  systemRoles = ensureSystemRoles(payload, { resetPermissions: true })
+  await systemRoles
 }
 
 /* ───────────────────────────── factories ───────────────────────────── */
@@ -110,24 +134,100 @@ let sequence = 0
 /** Unique suffix so factories never collide on unique fields (sku, email, slug). */
 const uid = (): string => `${Date.now().toString(36)}${(sequence++).toString(36)}`
 
-export type Role = User['role']
-
 /** A user shaped for the Local API `user` option (needs `collection`). */
 export type TestUser = User & { collection: 'users' }
 
-export async function createTestUser(role: Role): Promise<TestUser> {
+/** System role IDs by slug; created once per test file (and re-synced on every reset). */
+let systemRoles: Promise<Map<string, Role['id']>> | undefined
+
+/**
+ * Finds or creates the `Roles` document for `roleSlug` and returns its ID.
+ * - System slugs use the built-in role (its default matrix; it can't be customised here).
+ * - Other slugs get a custom role whose matrix is `customPermissions` (everything else off),
+ *   updated to match if the role already exists.
+ */
+export async function getTestRoleId(
+  roleSlug: string,
+  customPermissions?: PartialPermissionMatrix,
+): Promise<Role['id']> {
   const payload = await getTestPayload()
+  if (isSystemRoleSlug(roleSlug)) {
+    if (customPermissions) {
+      throw new Error(`createTestUser: "${roleSlug}" is a system role; use a custom slug instead.`)
+    }
+    systemRoles ??= ensureSystemRoles(payload)
+    const id = (await systemRoles).get(roleSlug)
+    if (id === undefined) throw new Error(`createTestUser: system role "${roleSlug}" missing.`)
+    return id
+  }
+
+  const permissions = buildPermissionMatrix(customPermissions)
+  const { docs } = await payload.find({
+    collection: 'roles',
+    where: { slug: { equals: roleSlug } },
+    limit: 1,
+    depth: 0,
+    overrideAccess: true,
+  })
+  const existing = docs[0]
+  if (existing) {
+    if (customPermissions) {
+      await payload.update({
+        collection: 'roles',
+        id: existing.id,
+        data: { permissions },
+        overrideAccess: true,
+      })
+    }
+    return existing.id
+  }
+  const created = await payload.create({
+    collection: 'roles',
+    data: { name: `Test ${roleSlug} ${uid()}`, slug: roleSlug, permissions },
+    overrideAccess: true,
+  })
+  return created.id
+}
+
+/**
+ * Creates a staff user with the given role (see `getTestRoleId`). The returned user has its
+ * role populated, like `req.user` on a real request.
+ */
+export async function createTestUser(
+  roleSlug: SystemRoleSlug | (string & {}),
+  customPermissions?: PartialPermissionMatrix,
+): Promise<TestUser> {
+  const payload = await getTestPayload()
+  const role = await getTestRoleId(roleSlug, customPermissions)
   const user = await payload.create({
     collection: 'users',
     data: {
-      email: `${role}-${uid()}${TEST_EMAIL_DOMAIN}`,
+      email: `${roleSlug}-${uid()}${TEST_EMAIL_DOMAIN}`,
       password: TEST_PASSWORD,
-      fullName: `Test ${role}`,
+      fullName: `Test ${roleSlug}`,
       role,
     },
+    depth: 1,
     overrideAccess: true,
   })
   return { ...user, collection: 'users' }
+}
+
+/**
+ * Re-reads a user as a new request would (role populated with its CURRENT permissions).
+ * Use after editing a role's matrix: a `TestUser` object holds the role as it was loaded.
+ */
+export async function refreshTestUser(user: TestUser): Promise<TestUser> {
+  const payload = await getTestPayload()
+  const fresh = await payload.findByID({ collection: 'users', id: user.id, depth: 1, overrideAccess: true })
+  return { ...fresh, collection: 'users' }
+}
+
+/** The role slug of a user whose `role` may be populated or just an ID. */
+export async function roleSlugOf(user: Pick<User, 'role'>): Promise<string> {
+  if (typeof user.role === 'object') return user.role.slug
+  const payload = await getTestPayload()
+  return (await payload.findByID({ collection: 'roles', id: user.role, depth: 0, overrideAccess: true })).slug
 }
 
 export async function createTestCategory(name = `Category ${uid()}`): Promise<Category> {

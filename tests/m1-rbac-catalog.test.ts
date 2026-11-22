@@ -17,7 +17,9 @@ import {
   createTestUser,
   expectApiError,
   getTestPayload,
+  getTestRoleId,
   resetTestDatabase,
+  roleSlugOf,
   type TestUser,
 } from './helpers/payload-test-env'
 
@@ -194,11 +196,11 @@ describe('Users: role restrictions', () => {
     await payload.update({
       collection: 'users',
       id: user.id,
-      data: { role: 'super_admin' },
+      data: { role: await getTestRoleId('super_admin') },
       ...as(user),
     })
     const stored = await payload.findByID({ collection: 'users', id: user.id })
-    expect(stored.role).toBe(role)
+    expect(await roleSlugOf(stored)).toBe(role)
   })
 
   it.each([
@@ -225,10 +227,10 @@ describe('Users: role changes (controls)', () => {
     const updated = await payload.update({
       collection: 'users',
       id: target.id,
-      data: { role: 'warehouse_manager' },
+      data: { role: await getTestRoleId('warehouse_manager') },
       ...as(superAdmin),
     })
-    expect(updated.role).toBe('warehouse_manager')
+    expect(await roleSlugOf(updated)).toBe('warehouse_manager')
   })
 
   it('sales_agent cannot promote another user', async () => {
@@ -237,12 +239,12 @@ describe('Users: role changes (controls)', () => {
       payload.update({
         collection: 'users',
         id: target.id,
-        data: { role: 'super_admin' },
+        data: { role: await getTestRoleId('super_admin') },
         ...as(sales),
       }),
     )
     expect([403, 404]).toContain(error.status)
-    expect((await payload.findByID({ collection: 'users', id: target.id })).role).toBe(
+    expect(await roleSlugOf(await payload.findByID({ collection: 'users', id: target.id }))).toBe(
       'sales_agent',
     )
   })
@@ -255,7 +257,7 @@ describe('Users: role changes (controls)', () => {
           email: `sneaky-${Date.now()}@onestopevents-test.invalid`,
           password: 'test-password-123',
           fullName: 'Sneaky',
-          role: 'super_admin',
+          role: await getTestRoleId('super_admin'),
         },
         ...as(sales),
       }),

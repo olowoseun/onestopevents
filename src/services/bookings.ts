@@ -17,7 +17,13 @@ import {
 } from 'payload'
 import { sql } from '@payloadcms/db-postgres'
 
-import { hasRole } from '@/access/roles'
+import type { PermissionAction } from '@/access/permissions'
+import {
+  isSuperAdminRequest,
+  resolveRole,
+  roleHasPermission,
+  type PermissionRequest,
+} from '@/access/roles'
 import { addDays, diffDays, toDay, toDayNoonISO } from '@/lib/dates'
 import { requireTransactionDb } from '@/lib/db'
 import { relationId } from '@/lib/relations'
@@ -340,50 +346,50 @@ export async function applyPricing(
 
 /* ───────────────────────────── status transitions ───────────────────────────── */
 
-/** Allowed `from → to` transitions per role (same-status saves are always allowed). */
-const TRANSITIONS: Record<
-  'sales_agent' | 'warehouse_manager',
-  Partial<Record<BookingStatus, BookingStatus[]>>
+/**
+ * Permission required for each `from → to` transition (same-status saves are always allowed).
+ * Anything not listed (e.g. cancelling a confirmed booking) is Super Admin only.
+ */
+const TRANSITION_PERMISSIONS: Partial<
+  Record<BookingStatus, Partial<Record<BookingStatus, PermissionAction<'bookings'>>>>
 > = {
-  sales_agent: {
-    quote: ['confirmed', 'cancelled'],
-  },
-  warehouse_manager: {
-    confirmed: ['dispatched'],
-    dispatched: ['returned'],
-  },
+  quote: { confirmed: 'canConfirmBooking', cancelled: 'canEditQuoteDetails' },
+  confirmed: { dispatched: 'canManageDispatch' },
+  dispatched: { returned: 'canManageDispatch' },
 }
 
-/** Statuses each role may create a booking in. */
-const CREATE_STATUSES: Record<'sales_agent', BookingStatus[]> = {
-  sales_agent: ['quote', 'confirmed'],
+/** Permissions needed to create a booking directly in each status (besides `canCreate`). */
+const CREATE_PERMISSIONS: Partial<Record<BookingStatus, PermissionAction<'bookings'>[]>> = {
+  quote: [],
+  confirmed: ['canConfirmBooking'],
 }
 
 /**
- * Enforces status-transition RBAC. super_admin and trusted server code (no user) may make
- * any transition; collection access already limits which bookings each role can update.
+ * Enforces status-transition RBAC from the acting user's role permissions. Super Admin and
+ * trusted server code (no user) may make any transition; collection access already limits
+ * which bookings each role can update.
  */
-export function assertStatusTransition(args: {
-  user: TypedUser | null | undefined
+export async function assertStatusTransition(args: {
+  req: PermissionRequest
   operation: 'create' | 'update'
   from: BookingStatus | undefined
   to: BookingStatus
-}): void {
-  const { user, operation, from, to } = args
-  if (!user || hasRole(user, 'super_admin')) return
+}): Promise<void> {
+  const { req, operation, from, to } = args
+  if (!req.user || (await isSuperAdminRequest(req))) return
+  const role = await resolveRole(req)
+  const allowed = (action: PermissionAction<'bookings'>) =>
+    roleHasPermission(role, 'bookings', action)
 
   if (operation === 'create') {
-    if (hasRole(user, 'sales_agent') && CREATE_STATUSES.sales_agent.includes(to)) return
+    const required = CREATE_PERMISSIONS[to]
+    if (required && allowed('canCreate') && required.every(allowed)) return
     throw new APIError(`You cannot create a booking with status "${to}".`, 403, undefined, true)
   }
 
   if (from === to) return
-  const role = hasRole(user, 'sales_agent')
-    ? 'sales_agent'
-    : hasRole(user, 'warehouse_manager')
-      ? 'warehouse_manager'
-      : null
-  if (role && from && TRANSITIONS[role][from]?.includes(to)) return
+  const required = from ? TRANSITION_PERMISSIONS[from]?.[to] : undefined
+  if (required && allowed(required)) return
   throw new APIError(`You cannot change a booking from "${from}" to "${to}".`, 403, undefined, true)
 }
 

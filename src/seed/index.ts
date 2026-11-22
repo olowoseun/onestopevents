@@ -1,6 +1,6 @@
 /**
- * Idempotent seed: creates staff users, categories, items, bundles, maintenance, customers and
- * bookings if they don't already exist (matched by email / slug / sku / seedKey). Existing
+ * Idempotent seed: creates system roles, staff users, categories, items, bundles, maintenance,
+ * customers and bookings if they don't already exist (matched by email / slug / sku / seedKey). Existing
  * records are left untouched, so re-running is safe and never overwrites admin edits.
  *
  * After seeding it verifies the availability engine end to end. Verification creates temporary
@@ -13,14 +13,15 @@
 import { APIError, getPayload, type Payload } from 'payload'
 
 import config from '@payload-config'
-import type { Booking, Bundle, Category, Customer, Item, ItemMaintenance } from '@/payload-types'
-import type { Role } from '@/access/roles'
+import type { Booking, Bundle, Category, Customer, Item, ItemMaintenance, Role } from '@/payload-types'
+import { SYSTEM_ROLES, type SystemRoleSlug } from '@/access/permissions'
 import { slugify } from '@/collections/categories'
 import { addDays, daysInRange, toDay, toDayNoonISO } from '@/lib/dates'
 import { relationId } from '@/lib/relations'
 import { getAvailableBundles, getAvailableInventory } from '@/services/availability'
 import { computeBlockedDates, confirmBookingWithLock } from '@/services/bookings'
 import { rentalDays, roundMoney } from '@/services/pricing'
+import { ensureSystemRoles } from '@/services/roles'
 
 /** Returns `value`, or throws if a record the seed depends on is missing. */
 const must = <T>(value: T | null | undefined, what: string): T => {
@@ -28,7 +29,7 @@ const must = <T>(value: T | null | undefined, what: string): T => {
   return value
 }
 
-type SeedUser = { email: string; fullName: string; role: Role }
+type SeedUser = { email: string; fullName: string; role: SystemRoleSlug }
 type SeedCategory = { name: string; description: string }
 type SeedItem = {
   sku: string
@@ -246,7 +247,27 @@ const bundles: SeedBundle[] = [
 type Counts = { created: number; skipped: number }
 const tally = (): Counts => ({ created: 0, skipped: 0 })
 
-async function seedUsers(payload: Payload, password: string): Promise<Counts> {
+/**
+ * Built-in roles with their default permission matrices (`isSystemRole: true`). Existing roles
+ * are left as admins configured them.
+ */
+async function seedRoles(payload: Payload): Promise<{ counts: Counts; bySlug: Map<string, Role['id']> }> {
+  const counts = tally()
+  const { totalDocs: existing } = await payload.count({
+    collection: 'roles',
+    where: { slug: { in: SYSTEM_ROLES.map((r) => r.slug) } },
+  })
+  const bySlug = await ensureSystemRoles(payload)
+  counts.skipped = existing
+  counts.created = SYSTEM_ROLES.length - existing
+  return { counts, bySlug }
+}
+
+async function seedUsers(
+  payload: Payload,
+  password: string,
+  roles: Map<string, Role['id']>,
+): Promise<Counts> {
   const counts = tally()
   for (const user of users) {
     const { totalDocs } = await payload.count({
@@ -257,7 +278,10 @@ async function seedUsers(payload: Payload, password: string): Promise<Counts> {
       counts.skipped++
       continue
     }
-    await payload.create({ collection: 'users', data: { ...user, password } })
+    await payload.create({
+      collection: 'users',
+      data: { ...user, role: must(roles.get(user.role), `role "${user.role}"`), password },
+    })
     counts.created++
   }
   return counts
@@ -1260,7 +1284,8 @@ async function seed(): Promise<void> {
   // Local API with default overrideAccess: true — trusted server-side seeding.
   const payload = await getPayload({ config })
 
-  const userCounts = await seedUsers(payload, password ?? 'password123')
+  const { counts: roleCounts, bySlug: roleIds } = await seedRoles(payload)
+  const userCounts = await seedUsers(payload, password ?? 'password123', roleIds)
   const { counts: categoryCounts, byName } = await seedCategories(payload)
   const { counts: itemCounts, bySku } = await seedItems(payload, byName)
   const bundleCounts = await seedBundles(payload, bySku)
@@ -1277,6 +1302,7 @@ async function seed(): Promise<void> {
   payload.logger.info(
     [
       'Seed complete:',
+      line('Roles', roleCounts),
       line('Users', userCounts),
       line('Categories', categoryCounts),
       line('Items', itemCounts),

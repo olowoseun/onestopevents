@@ -8,10 +8,11 @@
  * These functions do NOT enforce access control. Callers decide what each role may see
  * (see `src/components/admin/RentalDashboard.tsx`).
  */
-import type { PayloadRequest } from 'payload'
+import config from '@payload-config'
 import { sql } from '@payloadcms/db-postgres'
+import { getPayload, type PayloadRequest } from 'payload'
 
-import { hasRole, ROLES } from '@/access/roles'
+import { hasPermission } from '@/access/roles'
 import { addDays, daysInRange, toDay } from '@/lib/dates'
 import {
   explodeLines,
@@ -393,18 +394,21 @@ export type RentalDashboardData = {
 }
 
 /**
- * Everything the admin dashboard renders, shaped for `user`:
- * - no staff role (unauthenticated) → `null`, nothing is queried;
- * - `super_admin` → all figures;
- * - `warehouse_manager` / `sales_agent` → operational figures only; revenue, pipeline value
- *   and projected revenue are `null` so they never reach the client.
+ * Everything the admin dashboard renders, shaped for `user`'s role permissions:
+ * - no `analytics.canViewDashboard` (incl. unauthenticated) → `null`, nothing is queried;
+ * - `analytics.canViewRevenue` → all figures;
+ * - otherwise operational figures only; revenue, pipeline value and projected revenue are
+ *   `null` so they never reach the client.
  */
 export async function getRentalDashboardData(
   user: PayloadRequest['user'] | undefined,
   options: AnalyticsOptions & { utilizationDays?: number; logisticsDays?: number } = {},
 ): Promise<RentalDashboardData | null> {
-  if (!hasRole(user ?? null, ...ROLES)) return null
-  const canViewRevenue = hasRole(user ?? null, 'super_admin')
+  if (!user) return null
+  const payload = options.payload ?? options.req?.payload ?? (await getPayload({ config }))
+  const permissionReq = { user, payload }
+  if (!(await hasPermission(permissionReq, 'analytics', 'canViewDashboard'))) return null
+  const canViewRevenue = await hasPermission(permissionReq, 'analytics', 'canViewRevenue')
   const { utilizationDays = 30, logisticsDays = 7, ...analytics } = options
 
   const queries = [

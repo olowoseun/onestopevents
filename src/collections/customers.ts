@@ -1,9 +1,9 @@
 import type { CollectionConfig } from 'payload'
 
-import { isAuthenticated, isSalesOrAdmin } from '@/access/roles'
+import { can } from '@/access/roles'
 import { assertCustomerDeletable } from '@/services/customers'
 
-/** sales_agent and super_admin have full CRUD; customers with bookings can't be deleted. */
+/** Access from the Roles `customers` permissions; customers with bookings can't be deleted. */
 export const Customers: CollectionConfig = {
   slug: 'customers',
   admin: {
@@ -12,10 +12,10 @@ export const Customers: CollectionConfig = {
     group: 'Sales',
   },
   access: {
-    read: isAuthenticated,
-    create: isSalesOrAdmin,
-    update: isSalesOrAdmin,
-    delete: isSalesOrAdmin,
+    read: can(['customers', 'canRead']),
+    create: can(['customers', 'canCreate']),
+    update: can(['customers', 'canUpdate']),
+    delete: can(['customers', 'canDelete']),
   },
   hooks: {
     beforeDelete: [({ id, req }) => assertCustomerDeletable(req, Number(id))],

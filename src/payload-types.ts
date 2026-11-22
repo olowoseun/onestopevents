@@ -68,6 +68,7 @@ export interface Config {
   blocks: {};
   collections: {
     users: User;
+    roles: Role;
     media: Media;
     categories: Category;
     items: Item;
@@ -81,12 +82,16 @@ export interface Config {
     'payload-migrations': PayloadMigration;
   };
   collectionsJoins: {
+    roles: {
+      users: 'users';
+    };
     customers: {
       bookings: 'bookings';
     };
   };
   collectionsSelect: {
     users: UsersSelect<false> | UsersSelect<true>;
+    roles: RolesSelect<false> | RolesSelect<true>;
     media: MediaSelect<false> | MediaSelect<true>;
     categories: CategoriesSelect<false> | CategoriesSelect<true>;
     items: ItemsSelect<false> | ItemsSelect<true>;
@@ -140,7 +145,10 @@ export interface UserAuthOperations {
 export interface User {
   id: number;
   fullName: string;
-  role: 'super_admin' | 'warehouse_manager' | 'sales_agent';
+  /**
+   * Controls what this user can do. Manage roles under Admin & Security → Roles.
+   */
+  role: number | Role;
   updatedAt: string;
   createdAt: string;
   email: string;
@@ -160,6 +168,129 @@ export interface User {
     | null;
   password?: string | null;
   collection: 'users';
+}
+/**
+ * Define what each staff role can see and do.
+ *
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "roles".
+ */
+export interface Role {
+  id: number;
+  name: string;
+  /**
+   * Permanent identifier (e.g. junior_coordinator). Generated from the name if left blank; cannot be changed later.
+   */
+  slug: string;
+  /**
+   * What staff members with this role do.
+   */
+  description?: string | null;
+  /**
+   * Built-in roles cannot be deleted.
+   */
+  isSystemRole?: boolean | null;
+  /**
+   * Tick what staff with this role may do. Changes apply on their next request; no deploy needed. Super Admin always has full access.
+   */
+  permissions?: {
+    items?: {
+      /**
+       * Includes stock counts and archived items.
+       */
+      canRead?: boolean | null;
+      /**
+       * Create items and edit name, SKU, category, images and archive state.
+       */
+      canCreate?: boolean | null;
+      /**
+       * Edit totalOwned.
+       */
+      canUpdateStock?: boolean | null;
+      /**
+       * Edit dailyRate, weekendRate, replacementCost and bundle rates.
+       */
+      canUpdatePricing?: boolean | null;
+      canDelete?: boolean | null;
+    };
+    bundles?: {
+      /**
+       * Includes inactive bundles.
+       */
+      canRead?: boolean | null;
+      canCreate?: boolean | null;
+      canUpdate?: boolean | null;
+      canDelete?: boolean | null;
+    };
+    categories?: {
+      canRead?: boolean | null;
+      canCreate?: boolean | null;
+      canUpdate?: boolean | null;
+      canDelete?: boolean | null;
+    };
+    maintenance?: {
+      canRead?: boolean | null;
+      canCreate?: boolean | null;
+      canUpdate?: boolean | null;
+      canDelete?: boolean | null;
+    };
+    customers?: {
+      canRead?: boolean | null;
+      canCreate?: boolean | null;
+      canUpdate?: boolean | null;
+      /**
+       * Customers with bookings can never be deleted.
+       */
+      canDelete?: boolean | null;
+    };
+    bookings?: {
+      canRead?: boolean | null;
+      canCreate?: boolean | null;
+      /**
+       * Edit customer, dates, line items and deposit on quote/confirmed bookings, and cancel quotes.
+       */
+      canEditQuoteDetails?: boolean | null;
+      /**
+       * Move quote → confirmed (or create bookings already confirmed).
+       */
+      canConfirmBooking?: boolean | null;
+      /**
+       * Move confirmed → dispatched → returned.
+       */
+      canManageDispatch?: boolean | null;
+      /**
+       * Only Super Admin can delete non-quotes.
+       */
+      canDelete?: boolean | null;
+    };
+    analytics?: {
+      canViewDashboard?: boolean | null;
+      /**
+       * Financial KPIs are masked when unchecked.
+       */
+      canViewRevenue?: boolean | null;
+    };
+    adminSecurity?: {
+      /**
+       * Create, delete and assign roles.
+       */
+      canManageUsers?: boolean | null;
+      /**
+       * Create, edit and delete roles.
+       */
+      canManageRoles?: boolean | null;
+    };
+  };
+  /**
+   * Staff currently assigned this role.
+   */
+  users?: {
+    docs?: (number | User)[];
+    hasNextPage?: boolean;
+    totalDocs?: number;
+  };
+  updatedAt: string;
+  createdAt: string;
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema
@@ -371,6 +502,10 @@ export interface PayloadLockedDocument {
         value: number | User;
       } | null)
     | ({
+        relationTo: 'roles';
+        value: number | Role;
+      } | null)
+    | ({
         relationTo: 'media';
         value: number | Media;
       } | null)
@@ -464,6 +599,86 @@ export interface UsersSelect<T extends boolean = true> {
         createdAt?: T;
         expiresAt?: T;
       };
+}
+/**
+ * This interface was referenced by `Config`'s JSON-Schema
+ * via the `definition` "roles_select".
+ */
+export interface RolesSelect<T extends boolean = true> {
+  name?: T;
+  slug?: T;
+  description?: T;
+  isSystemRole?: T;
+  permissions?:
+    | T
+    | {
+        items?:
+          | T
+          | {
+              canRead?: T;
+              canCreate?: T;
+              canUpdateStock?: T;
+              canUpdatePricing?: T;
+              canDelete?: T;
+            };
+        bundles?:
+          | T
+          | {
+              canRead?: T;
+              canCreate?: T;
+              canUpdate?: T;
+              canDelete?: T;
+            };
+        categories?:
+          | T
+          | {
+              canRead?: T;
+              canCreate?: T;
+              canUpdate?: T;
+              canDelete?: T;
+            };
+        maintenance?:
+          | T
+          | {
+              canRead?: T;
+              canCreate?: T;
+              canUpdate?: T;
+              canDelete?: T;
+            };
+        customers?:
+          | T
+          | {
+              canRead?: T;
+              canCreate?: T;
+              canUpdate?: T;
+              canDelete?: T;
+            };
+        bookings?:
+          | T
+          | {
+              canRead?: T;
+              canCreate?: T;
+              canEditQuoteDetails?: T;
+              canConfirmBooking?: T;
+              canManageDispatch?: T;
+              canDelete?: T;
+            };
+        analytics?:
+          | T
+          | {
+              canViewDashboard?: T;
+              canViewRevenue?: T;
+            };
+        adminSecurity?:
+          | T
+          | {
+              canManageUsers?: T;
+              canManageRoles?: T;
+            };
+      };
+  users?: T;
+  updatedAt?: T;
+  createdAt?: T;
 }
 /**
  * This interface was referenced by `Config`'s JSON-Schema

@@ -1,6 +1,6 @@
 import type { Access, CollectionConfig } from 'payload'
 
-import { hasRole, isAuthenticated, isSalesOrAdmin, salesOrAdminWriteOnly } from '@/access/roles'
+import { can, hasPermission, isSuperAdminRequest, writableWith } from '@/access/roles'
 import { dayDateField } from '@/fields/day-date'
 import { integerValidate } from '@/fields/integer'
 import type { Booking } from '@/payload-types'
@@ -15,25 +15,35 @@ import {
 } from '@/services/bookings'
 
 /**
- * Row-level update access:
- * - super_admin: any booking
- * - sales_agent: bookings currently in `quote` or `confirmed`
- * - warehouse_manager: bookings currently `confirmed` or `dispatched` (to move them along)
+ * Row-level update access, from the role's `bookings` permissions:
+ * - Super Admin: any booking
+ * - `canEditQuoteDetails`: bookings currently `quote` or `confirmed`
+ * - `canConfirmBooking`: bookings currently `quote` (to confirm them)
+ * - `canManageDispatch`: bookings currently `confirmed` or `dispatched` (to move them along)
  * Allowed status transitions are enforced in `assertStatusTransition`.
  */
-const canUpdateBooking: Access = ({ req: { user } }) => {
-  if (hasRole(user, 'super_admin')) return true
-  if (hasRole(user, 'sales_agent')) return { status: { in: ['quote', 'confirmed'] } }
-  if (hasRole(user, 'warehouse_manager')) return { status: { in: ['confirmed', 'dispatched'] } }
+const canUpdateBooking: Access = async ({ req }) => {
+  if (await isSuperAdminRequest(req)) return true
+  const statuses = new Set<Booking['status']>()
+  if (await hasPermission(req, 'bookings', 'canEditQuoteDetails')) {
+    statuses.add('quote').add('confirmed')
+  }
+  if (await hasPermission(req, 'bookings', 'canConfirmBooking')) statuses.add('quote')
+  if (await hasPermission(req, 'bookings', 'canManageDispatch')) {
+    statuses.add('confirmed').add('dispatched')
+  }
+  return statuses.size > 0 ? { status: { in: [...statuses] } } : false
+}
+
+/** Super Admin may hard-delete any booking; `bookings.canDelete` allows deleting quotes only. */
+const canDeleteBooking: Access = async ({ req }) => {
+  if (await isSuperAdminRequest(req)) return true
+  if (await hasPermission(req, 'bookings', 'canDelete')) return { status: { equals: 'quote' } }
   return false
 }
 
-/** super_admin may hard-delete any booking; sales agents may delete quotes only. */
-const canDeleteBooking: Access = ({ req: { user } }) => {
-  if (hasRole(user, 'super_admin')) return true
-  if (hasRole(user, 'sales_agent')) return { status: { equals: 'quote' } }
-  return false
-}
+/** Quote details: set by whoever creates the booking, edited later with `canEditQuoteDetails`. */
+const quoteDetailsAccess = writableWith(['bookings', 'canCreate'], ['bookings', 'canEditQuoteDetails'])
 
 /** Computed by hooks; always set before validation, so skip client-side "required" checks. */
 const computedRequired = { required: true, validate: () => true as const }
@@ -53,8 +63,8 @@ export const Bookings: CollectionConfig = {
     group: 'Sales',
   },
   access: {
-    read: isAuthenticated,
-    create: isSalesOrAdmin,
+    read: can(['bookings', 'canRead']),
+    create: can(['bookings', 'canCreate']),
     update: canUpdateBooking,
     delete: canDeleteBooking,
   },
@@ -65,8 +75,8 @@ export const Bookings: CollectionConfig = {
         const original = operation === 'update' ? (originalDoc as Booking | undefined) : undefined
         let next: Partial<Booking> = { ...data }
 
-        assertStatusTransition({
-          user: req.user,
+        await assertStatusTransition({
+          req,
           operation: operation === 'create' ? 'create' : 'update',
           from: original?.status,
           to: next.status ?? 'quote',
@@ -141,7 +151,7 @@ export const Bookings: CollectionConfig = {
       name: 'assignedAgent',
       type: 'relationship',
       relationTo: 'users',
-      access: salesOrAdminWriteOnly,
+      access: quoteDetailsAccess,
       admin: { position: 'sidebar', description: 'Defaults to the staff member who created it.' },
     },
     {
@@ -150,7 +160,7 @@ export const Bookings: CollectionConfig = {
       relationTo: 'customers',
       required: true,
       index: true,
-      access: salesOrAdminWriteOnly,
+      access: quoteDetailsAccess,
     },
     {
       type: 'row',
@@ -159,9 +169,9 @@ export const Bookings: CollectionConfig = {
         dayDateField('eventStartDate', {
           required: true,
           index: true,
-          access: salesOrAdminWriteOnly,
+          access: quoteDetailsAccess,
         }),
-        dayDateField('eventEndDate', { required: true, index: true, access: salesOrAdminWriteOnly }),
+        dayDateField('eventEndDate', { required: true, index: true, access: quoteDetailsAccess }),
       ],
     },
     {
@@ -170,24 +180,24 @@ export const Bookings: CollectionConfig = {
         dayDateField('blockedStartDate', {
           ...computedRequired,
           index: true,
-          access: salesOrAdminWriteOnly,
+          access: quoteDetailsAccess,
           admin: { description: 'Defaults to 1 day before the event (transit). Edit to override.' },
         }),
         dayDateField('blockedEndDate', {
           ...computedRequired,
           index: true,
-          access: salesOrAdminWriteOnly,
+          access: quoteDetailsAccess,
           admin: { description: 'Defaults to 1 day after the event (cleaning). Edit to override.' },
         }),
       ],
     },
-    { name: 'deliveryAddress', type: 'textarea', access: salesOrAdminWriteOnly },
+    { name: 'deliveryAddress', type: 'textarea', access: quoteDetailsAccess },
     {
       name: 'lineItems',
       type: 'array',
       required: true,
       minRows: 1,
-      access: salesOrAdminWriteOnly,
+      access: quoteDetailsAccess,
       labels: { singular: 'Line Item', plural: 'Line Items' },
       fields: [
         {
@@ -282,14 +292,14 @@ export const Bookings: CollectionConfig = {
           type: 'number',
           min: 0,
           defaultValue: 0,
-          access: salesOrAdminWriteOnly,
+          access: quoteDetailsAccess,
         },
         { name: 'totalAmount', type: 'number', min: 0, admin: { readOnly: true } },
       ],
     },
     {
       // Deliberately writable by every staff role that can update the booking, including
-      // warehouse_manager (dispatch/return notes such as access codes or damage). See roles.ts.
+      // dispatch-only roles (dispatch/return notes such as access codes or damage).
       name: 'notes',
       type: 'textarea',
     },

@@ -1,12 +1,12 @@
 import type { Access, CollectionConfig } from 'payload'
 
-import { hasRole, isSuperAdmin, ROLES, superAdminWriteOnly } from '@/access/roles'
+import { can, hasPermission } from '@/access/roles'
 import { integerValidate } from '@/fields/integer'
 import { assertBundleDeletable } from '@/services/inventory'
 
-/** Staff see everything; the public only sees active bundles. */
-const staffOrActive: Access = ({ req: { user } }) => {
-  if (hasRole(user, ...ROLES)) return true
+/** Roles with `bundles.canRead` see everything; everyone else only active bundles. */
+const readersOrActive: Access = async ({ req }) => {
+  if (await hasPermission(req, 'bundles', 'canRead')) return true
   return { isActive: { equals: true } }
 }
 
@@ -24,10 +24,10 @@ export const Bundles: CollectionConfig = {
     group: 'Catalog',
   },
   access: {
-    read: staffOrActive,
-    create: isSuperAdmin,
-    update: isSuperAdmin,
-    delete: isSuperAdmin,
+    read: readersOrActive,
+    create: can(['bundles', 'canCreate']),
+    update: can(['bundles', 'canUpdate']),
+    delete: can(['bundles', 'canDelete']),
   },
   hooks: {
     // Booking lines reference bundles ON DELETE SET NULL: refuse instead of breaking them.
@@ -47,7 +47,9 @@ export const Bundles: CollectionConfig = {
       type: 'number',
       required: true,
       min: 0,
-      access: superAdminWriteOnly,
+      // Rate changes are pricing edits: on update they also need `items.canUpdatePricing`
+      // (collection access already requires `bundles.canUpdate`).
+      access: { update: can(['items', 'canUpdatePricing']) },
     },
     {
       name: 'bundleItems',

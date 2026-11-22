@@ -1,6 +1,6 @@
 import { ValidationError, type CollectionConfig } from 'payload'
 
-import { isAuthenticated, isSuperAdmin, isWarehouseOrAdmin } from '@/access/roles'
+import { can } from '@/access/roles'
 import { dayDateField } from '@/fields/day-date'
 import { integerValidate } from '@/fields/integer'
 import { toDay } from '@/lib/dates'
@@ -25,10 +25,10 @@ export const ItemMaintenance: CollectionConfig = {
     group: 'Inventory',
   },
   access: {
-    read: isAuthenticated,
-    create: isWarehouseOrAdmin,
-    update: isWarehouseOrAdmin,
-    delete: isSuperAdmin,
+    read: can(['maintenance', 'canRead']),
+    create: can(['maintenance', 'canCreate']),
+    update: can(['maintenance', 'canUpdate']),
+    delete: can(['maintenance', 'canDelete']),
   },
   hooks: {
     beforeValidate: [

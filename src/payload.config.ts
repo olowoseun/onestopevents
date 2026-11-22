@@ -12,6 +12,7 @@ import { Customers } from './collections/customers'
 import { ItemMaintenance } from './collections/item-maintenance'
 import { Items } from './collections/items'
 import { Media } from './collections/media'
+import { Roles } from './collections/roles'
 import { Users } from './collections/users'
 import { migrations } from './migrations'
 
@@ -29,7 +30,7 @@ export default buildConfig({
       baseDir: path.resolve(dirname),
     },
   },
-  collections: [Users, Media, Categories, Items, Bundles, ItemMaintenance, Customers, Bookings],
+  collections: [Users, Roles, Media, Categories, Items, Bundles, ItemMaintenance, Customers, Bookings],
   editor: lexicalEditor(),
   secret: process.env.PAYLOAD_SECRET || '',
   typescript: {

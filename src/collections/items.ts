@@ -1,14 +1,6 @@
 import type { Access, CollectionConfig } from 'payload'
 
-import {
-  fieldIsStaff,
-  hasRole,
-  isSuperAdmin,
-  isWarehouseOrAdmin,
-  ROLES,
-  superAdminWriteOnly,
-  warehouseOrAdminWriteOnly,
-} from '@/access/roles'
+import { can, hasPermission, writableWith } from '@/access/roles'
 import { integerValidate } from '@/fields/integer'
 import type { Item } from '@/payload-types'
 import {
@@ -20,11 +12,18 @@ import {
   lockStock,
 } from '@/services/inventory'
 
-/** Staff see everything; the public only sees non-archived items. */
-const staffOrNotArchived: Access = ({ req: { user } }) => {
-  if (hasRole(user, ...ROLES)) return true
+/** Roles with `items.canRead` see everything; everyone else only non-archived items. */
+const readersOrNotArchived: Access = async ({ req }) => {
+  if (await hasPermission(req, 'items', 'canRead')) return true
   return { isArchived: { not_equals: true } }
 }
+
+/** Item details (name, SKU, category, images…) are part of `canCreate` ("create & edit details"). */
+const detailsAccess = writableWith(['items', 'canCreate'])
+/** Whoever creates an item sets its initial stock/pricing; later edits need the specific permission. */
+const stockAccess = writableWith(['items', 'canCreate'], ['items', 'canUpdateStock'])
+const pricingAccess = writableWith(['items', 'canCreate'], ['items', 'canUpdatePricing'])
+const internalRead = can(['items', 'canRead'])
 
 /**
  * Rental items.
@@ -32,9 +31,10 @@ const staffOrNotArchived: Access = ({ req: { user } }) => {
  * `totalOwned` is the physical count owned. It must NEVER be decremented by bookings:
  * availability is calculated by date-range overlap (see CLAUDE.md, Core Domain Rule 1).
  *
- * Access: collection `update` admits super_admin + warehouse_manager, then every field is
- * write-locked to super_admin except `totalOwned`. Payload silently drops writes to fields
- * the user can't access, so a warehouse_manager can only change stock.
+ * Access (Roles permissions matrix): collection `update` admits any role that can edit details,
+ * stock or pricing; field access then limits each group of fields to its permission. Payload
+ * silently drops writes to fields the user can't access, so e.g. a role with only
+ * `canUpdateStock` can only change `totalOwned`.
  */
 export const Items: CollectionConfig = {
   slug: 'items',
@@ -44,10 +44,10 @@ export const Items: CollectionConfig = {
     group: 'Catalog',
   },
   access: {
-    read: staffOrNotArchived,
-    create: isSuperAdmin,
-    update: isWarehouseOrAdmin,
-    delete: isSuperAdmin,
+    read: readersOrNotArchived,
+    create: can(['items', 'canCreate']),
+    update: can(['items', 'canCreate'], ['items', 'canUpdateStock'], ['items', 'canUpdatePricing']),
+    delete: can(['items', 'canDelete']),
   },
   hooks: {
     beforeChange: [
@@ -83,8 +83,8 @@ export const Items: CollectionConfig = {
     {
       type: 'row',
       fields: [
-        { name: 'sku', type: 'text', required: true, unique: true, access: superAdminWriteOnly },
-        { name: 'name', type: 'text', required: true, access: superAdminWriteOnly },
+        { name: 'sku', type: 'text', required: true, unique: true, access: detailsAccess },
+        { name: 'name', type: 'text', required: true, access: detailsAccess },
       ],
     },
     {
@@ -93,9 +93,9 @@ export const Items: CollectionConfig = {
       relationTo: 'categories',
       required: true,
       index: true,
-      access: superAdminWriteOnly,
+      access: detailsAccess,
     },
-    { name: 'description', type: 'textarea', access: superAdminWriteOnly },
+    { name: 'description', type: 'textarea', access: detailsAccess },
     {
       name: 'totalOwned',
       type: 'number',
@@ -103,7 +103,7 @@ export const Items: CollectionConfig = {
       min: 0,
       validate: integerValidate,
       // Internal stock: the public sees availability (via the availability action), not counts.
-      access: { ...warehouseOrAdminWriteOnly, read: fieldIsStaff },
+      access: { ...stockAccess, read: internalRead },
       admin: {
         description:
           'Physical units owned. Never adjust for bookings; availability is calculated by date.',
@@ -112,31 +112,31 @@ export const Items: CollectionConfig = {
     {
       type: 'row',
       fields: [
-        { name: 'dailyRate', type: 'number', required: true, min: 0, access: superAdminWriteOnly },
-        { name: 'weekendRate', type: 'number', min: 0, access: superAdminWriteOnly },
+        { name: 'dailyRate', type: 'number', required: true, min: 0, access: pricingAccess },
+        { name: 'weekendRate', type: 'number', min: 0, access: pricingAccess },
         {
           name: 'replacementCost',
           type: 'number',
           required: true,
           min: 0,
-          access: { ...superAdminWriteOnly, read: fieldIsStaff },
+          access: { ...pricingAccess, read: internalRead },
         },
       ],
     },
-    { name: 'dimensions', type: 'text', access: superAdminWriteOnly },
+    { name: 'dimensions', type: 'text', access: detailsAccess },
     {
       name: 'images',
       type: 'upload',
       relationTo: 'media',
       hasMany: true,
-      access: superAdminWriteOnly,
+      access: detailsAccess,
     },
     {
       name: 'isArchived',
       type: 'checkbox',
       defaultValue: false,
       index: true,
-      access: superAdminWriteOnly,
+      access: detailsAccess,
       admin: { position: 'sidebar', description: 'Archived items are hidden from the public catalog.' },
     },
   ],
