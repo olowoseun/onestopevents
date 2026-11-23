@@ -19,8 +19,9 @@ const MASKED = '••••'
 
 /**
  * Rental analytics & logistics, rendered above Payload's collection cards on `/admin`.
- * RBAC lives in `getRentalDashboardData`: nothing renders without a staff role, and money
- * figures are only fetched into the page for `super_admin`.
+ * RBAC lives in `getRentalDashboardData`: nothing renders without the role permission
+ * `analytics.canViewDashboard`, and money figures only reach the page with
+ * `analytics.canViewRevenue`.
  */
 export async function RentalDashboard({ payload, user }: ServerProps) {
   const data = await getRentalDashboardData(user, { payload })
@@ -39,7 +40,7 @@ export async function RentalDashboard({ payload, user }: ServerProps) {
           value={kpis.mtdRevenue === null ? MASKED : formatMoney(kpis.mtdRevenue)}
           hint={
             kpis.mtdRevenue === null
-              ? 'Visible to admins only'
+              ? 'Hidden for your role'
               : `Events starting ${formatDay(kpis.month.start)} – ${formatDay(kpis.month.end)}, excl. deposits`
           }
         />

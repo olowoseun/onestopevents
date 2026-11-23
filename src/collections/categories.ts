@@ -1,6 +1,6 @@
 import type { CollectionConfig } from 'payload'
 
-import { anyone, isSuperAdmin } from '@/access/roles'
+import { anyone, can } from '@/access/roles'
 
 export const slugify = (value: string): string =>
   value
@@ -20,10 +20,11 @@ export const Categories: CollectionConfig = {
     group: 'Catalog',
   },
   access: {
+    // Always public: the storefront lists categories. `categories.canRead` is informational.
     read: anyone,
-    create: isSuperAdmin,
-    update: isSuperAdmin,
-    delete: isSuperAdmin,
+    create: can(['categories', 'canCreate']),
+    update: can(['categories', 'canUpdate']),
+    delete: can(['categories', 'canDelete']),
   },
   fields: [
     {

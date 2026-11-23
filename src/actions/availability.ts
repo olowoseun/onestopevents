@@ -5,7 +5,7 @@ import { getPayload } from 'payload'
 import { z } from 'zod'
 
 import config from '@payload-config'
-import { hasRole, ROLES } from '@/access/roles'
+import { isStaffUser } from '@/access/roles'
 import { daysInRange, toDay } from '@/lib/dates'
 import {
   checkItemsAvailability,
@@ -113,7 +113,7 @@ export async function fetchAvailabilityForDates(
   try {
     const payload = await getPayload({ config })
     const { user } = await payload.auth({ headers: await headers() })
-    const isStaff = hasRole(user, ...ROLES)
+    const isStaff = isStaffUser(user)
 
     // Anonymous visitors get a shorter range (each call scans every day in it) and can't
     // query inactive bundles.

@@ -1,11 +1,14 @@
 import type { CollectionConfig } from 'payload'
 
-import { anyone, isSuperAdmin } from '@/access/roles'
+import { anyone, can, isSuperAdmin } from '@/access/roles'
+
+/** Roles that can edit catalog entries (and so attach images to them). */
+const catalogEditors = can(['items', 'canCreate'], ['bundles', 'canCreate'], ['bundles', 'canUpdate'])
 
 /**
- * Catalog images. Public read (the storefront shows them); only super_admin manages them,
- * since only super_admin can attach images to Items/Bundles and deleting a file breaks
- * every catalog entry that uses it.
+ * Catalog images. Public read (the storefront shows them). Catalog editors may upload and
+ * edit them; only Super Admin may delete, since deleting a file breaks every catalog entry
+ * that uses it.
  */
 export const Media: CollectionConfig = {
   slug: 'media',
@@ -14,8 +17,8 @@ export const Media: CollectionConfig = {
   },
   access: {
     read: anyone,
-    create: isSuperAdmin,
-    update: isSuperAdmin,
+    create: catalogEditors,
+    update: catalogEditors,
     delete: isSuperAdmin,
   },
   fields: [
