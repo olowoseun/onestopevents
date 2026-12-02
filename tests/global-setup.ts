@@ -1,7 +1,8 @@
 /**
  * Vitest global setup (runs once per `vitest` process, before any test file).
  *
- * 1. Proves `.env.test` points at the marked test database before anything connects.
+ * 1. Proves the test env file (`.env.test.local` or `.env.test`) points at the marked test
+ *    database before anything connects.
  * 2. Serializes whole test RUNS: every suite shares one test branch, and `resetTestDatabase`
  *    in one run would delete another run's fixtures (e.g. CI and a developer at once). A
  *    session-level advisory lock is held for the entire run; a second run waits for it.
@@ -14,6 +15,7 @@ import dotenv from 'dotenv'
 import pg from 'pg'
 
 import { assertTestDatabaseMarker } from './helpers/assert-test-database'
+import { resolveTestEnvFile } from './helpers/load-test-env'
 
 const RUN_LOCK = { namespace: 0x4f534554, key: 1 } // "OSET": one test run at a time
 
@@ -24,15 +26,12 @@ const directUrl = (url: string): string => {
 }
 
 export default async function setup(): Promise<() => Promise<void>> {
-  const envTestPath = path.resolve(process.cwd(), '.env.test')
-  if (!fs.existsSync(envTestPath)) {
-    throw new Error('Missing .env.test: copy .env.test.example and point it at the TEST database.')
-  }
+  const envTestPath = resolveTestEnvFile()
   const env = dotenv.parse(fs.readFileSync(envTestPath))
   process.env.TEST_ENV_FILE = envTestPath
   const url = env.DATABASE_URL
   await assertTestDatabaseMarker(url)
-  if (!url) throw new Error('.env.test has no DATABASE_URL.')
+  if (!url) throw new Error(`${path.basename(envTestPath)} has no DATABASE_URL.`)
 
   const client = new pg.Client({ connectionString: directUrl(url) })
   await client.connect()

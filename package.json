@@ -13,6 +13,7 @@
     "lint": "cross-env NODE_OPTIONS=--no-deprecation eslint .",
     "migrate": "cross-env NODE_OPTIONS=--no-deprecation payload migrate",
     "migrate:create": "cross-env NODE_OPTIONS=--no-deprecation payload migrate:create",
+    "offline:setup": "sh scripts/offline-db.sh",
     "migrate:baseline": "cross-env PAYLOAD_MIGRATING=true NODE_OPTIONS=--no-deprecation payload run src/scripts/migrate-baseline.ts",
     "payload": "cross-env NODE_OPTIONS=--no-deprecation payload",
     "seed": "cross-env NODE_OPTIONS=--no-deprecation payload run src/seed/index.ts",

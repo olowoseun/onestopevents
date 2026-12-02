@@ -200,6 +200,29 @@ After seeding, the script checks the availability engine end to end. Outside pro
 
 If you skip the seed, the first user you create at `/admin` automatically becomes a Super Admin.
 
+### Running offline
+
+The app needs no internet beyond its database: there are no web fonts or CDN assets, and uploaded media is stored on local disk. To work without a connection, point it at a local PostgreSQL instead of Neon:
+
+```bash
+npm run offline:setup
+```
+
+This script (`scripts/offline-db.sh`):
+
+1. Starts the local PostgreSQL server (Homebrew) if it isn't running.
+2. Creates `onestopevents_dev` and `onestopevents_test` if they don't exist.
+3. Marks `onestopevents_test` as the test database.
+4. Writes `.env.local` and `.env.test.local` with local `DATABASE_URL`s and generated secrets. It never overwrites existing files.
+
+`.env.local` overrides `.env` for the dev server and Payload CLI, and `.env.test.local` takes priority over `.env.test` for tests. Your Neon settings stay untouched. Both files are gitignored, and `npm run offline:setup` writes them for you.
+
+Then run `npm run seed`, `npm run dev` and `npm test` as usual.
+
+- **Data:** the local databases start empty, so the seed gives you demo data. To bring your Neon data, run `pg_dump` while you're still online and restore it locally with `pg_restore`.
+- **E2E tests:** Playwright only works offline if its browsers were already installed (`npx playwright install`).
+- **Back to Neon:** `rm .env.local .env.test.local`.
+
 ---
 
 ## Environment variables
@@ -227,6 +250,7 @@ Tests read a separate `.env.test` file (template: `.env.test.example`) with its 
 | `npm run start` | Serve the production build. |
 | `npm run lint` | Run ESLint. |
 | `npm run seed` | Seed demo data (idempotent). |
+| `npm run offline:setup` | Set up a local PostgreSQL and `.local` env overrides for offline work (see [Running offline](#running-offline)). |
 | `npm run generate:types` | Regenerate `src/payload-types.ts` from the collection configs. |
 | `npm run generate:importmap` | Regenerate the admin import map after adding custom admin components. |
 | `npm run migrate` | Apply pending migrations. |
@@ -278,7 +302,9 @@ Tests **delete all data** in the database they connect to, so they need their ow
 
    If you reset the Neon branch from its parent, run this again.
 
-The test runner also refuses to start if `.env.test` points at the same database as any other `.env*` file, or if `NODE_ENV` is `production`.
+To run the suite against a local PostgreSQL instead, use `.env.test.local`, which takes priority over `.env.test`. `npm run offline:setup` creates and marks it for you (see [Running offline](#running-offline)).
+
+The test runner also refuses to start if the test env file points at the same database as any other `.env*` file, or if `NODE_ENV` is `production`.
 
 ### Run
 
@@ -301,6 +327,7 @@ npm run test:e2e    # end-to-end (Playwright)
 | Public quote submission | `tests/m5-public-quotes.test.ts`, `tests/public-availability.test.ts` |
 | Pricing and money rounding | `tests/pricing.test.ts` |
 | Storefront helpers | `tests/storefront-helpers.test.ts` |
+| Test env file selection and database guard | `tests/test-env-guard.test.ts` |
 | Roles & permissions management | `tests/roles-management-ui.test.ts` |
 
 ---
