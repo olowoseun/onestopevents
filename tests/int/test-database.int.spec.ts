@@ -24,8 +24,8 @@ const otherHostname = (url: string): string => {
 }
 
 describe('test database isolation', () => {
-  it('runs against .env.test, and the database carries the test marker', async () => {
-    expect(process.env.TEST_ENV_FILE).toMatch(/\.env\.test$/)
+  it('runs against .env.test (or .env.test.local), and the database carries the test marker', async () => {
+    expect(process.env.TEST_ENV_FILE).toMatch(/\.env\.test(\.local)?$/)
     expect(() => assertTestDatabase()).not.toThrow()
     await expect(assertTestDatabaseMarker()).resolves.toBeUndefined()
   })

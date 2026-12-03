@@ -39,8 +39,43 @@ export function getTestPayload(): Promise<Payload> {
   assertTestDatabase()
   // Prove the database is the marked test database BEFORE connecting: connecting runs the
   // dev schema push against DATABASE_URL.
-  payloadPromise ??= assertTestDatabaseMarker().then(() => getPayload({ config }))
+  payloadPromise ??= assertTestDatabaseMarker()
+    .then(() => getPayload({ config }))
+    .then(async (payload) => {
+      await ensureAnchorUser(payload)
+      return payload
+    })
   return payloadPromise
+}
+
+/**
+ * Permanent non-test account (outside `TEST_EMAIL_DOMAIN`, so resets never delete it). The
+ * Users bootstrap hook makes the FIRST account in an empty `users` table a Super Admin; without
+ * this anchor, a fresh test database (e.g. a new local Postgres) would silently promote the
+ * first test user, whatever role the test asked for.
+ */
+export const ANCHOR_USER_EMAIL = 'anchor@onestopevents-test-anchor.invalid'
+
+async function ensureAnchorUser(payload: Payload): Promise<void> {
+  const { totalDocs } = await payload.count({
+    collection: 'users',
+    where: { email: { equals: ANCHOR_USER_EMAIL } },
+    overrideAccess: true,
+  })
+  if (totalDocs > 0) return
+  const roleId = (await ensureSystemRoles(payload)).get('super_admin')
+  if (roleId === undefined) throw new Error('ensureAnchorUser: super_admin role missing.')
+  await payload.create({
+    collection: 'users',
+    data: {
+      email: ANCHOR_USER_EMAIL,
+      // Never used to sign in: a random throwaway password.
+      password: crypto.randomUUID(),
+      fullName: 'Test anchor (do not delete)',
+      role: roleId,
+    },
+    overrideAccess: true,
+  })
 }
 
 /* ───────────────────────────── dates ───────────────────────────── */

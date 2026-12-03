@@ -2,12 +2,13 @@
  * Safety guard: tests may only ever touch the dedicated TEST database.
  *
  * Two layers:
- * 1. `assertTestDatabase()` (sync, cheap): `.env.test` was loaded, NODE_ENV isn't production,
- *    and DATABASE_URL is not the same database as any other `.env*` file. Neon serves one
- *    database under a pooled (`ep-x-pooler…`) and a direct (`ep-x…`) hostname, so hosts are
- *    compared by endpoint id.
+ * 1. `assertTestDatabase()` (sync, cheap): the test env file (`.env.test.local` or
+ *    `.env.test`) was loaded, NODE_ENV isn't production, and DATABASE_URL is not the same
+ *    database as any other `.env*` file. Neon serves one database under a pooled
+ *    (`ep-x-pooler…`) and a direct (`ep-x…`) hostname, so hosts are compared by endpoint id.
  * 2. `assertTestDatabaseMarker()` (async, positive check): the database itself must carry
- *    the marker comment, set once on the Neon "test" branch only:
+ *    the marker comment, set once on the test database only (Neon "test" branch, or the
+ *    local `onestopevents_test` database created by `scripts/offline-db.sh`):
  *      COMMENT ON DATABASE neondb IS 'onestopevents-test-database'
  *    A blocklist can miss an unknown URL; the marker can't be faked by a misconfigured URL.
  *    (Resetting the test branch from its parent removes the marker: re-run the COMMENT.)
@@ -29,20 +30,31 @@ export const databaseIdentity = (url: string): string => {
   return `${endpoint.replace(/-pooler$/, '')}${pathname}`
 }
 
-/** DATABASE_URLs from every other `.env*` file in the project root (dev, local, production…). */
-const otherDatabaseUrls = (): { file: string; url: string }[] =>
+/**
+ * DATABASE_URLs from every other `.env*` file in `cwd` (dev, local, production…): everything
+ * except the loaded test env file (`TEST_ENV_FILE`) and `*.example` templates.
+ */
+export const otherDatabaseUrls = (
+  cwd: string = process.cwd(),
+  testEnvFile: string = process.env.TEST_ENV_FILE ?? '.env.test',
+): { file: string; url: string }[] =>
   fs
-    .readdirSync(process.cwd())
-    .filter((f) => /^\.env/.test(f) && f !== '.env.test' && !f.endsWith('.example'))
+    .readdirSync(cwd)
+    .filter(
+      (f) => /^\.env/.test(f) && f !== path.basename(testEnvFile) && !f.endsWith('.example'),
+    )
     .flatMap((file) => {
-      const url = dotenv.parse(fs.readFileSync(path.resolve(process.cwd(), file))).DATABASE_URL
+      const url = dotenv.parse(fs.readFileSync(path.resolve(cwd, file))).DATABASE_URL
       return url ? [{ file, url }] : []
     })
 
 /** Synchronous checks; throws unless DATABASE_URL can only be the test database. */
-export function assertTestDatabase(url: string | undefined = process.env.DATABASE_URL): void {
+export function assertTestDatabase(
+  url: string | undefined = process.env.DATABASE_URL,
+  cwd: string = process.cwd(),
+): void {
   if (!process.env.TEST_ENV_FILE) {
-    throw new Error('Refusing: .env.test was not loaded (run tests through Vitest).')
+    throw new Error('Refusing: the test env file was not loaded (run tests through Vitest).')
   }
   if (process.env.NODE_ENV === 'production') {
     throw new Error('Refusing: NODE_ENV is production.')
@@ -50,10 +62,10 @@ export function assertTestDatabase(url: string | undefined = process.env.DATABAS
   if (!url) throw new Error('Refusing: DATABASE_URL is not set.')
 
   const target = databaseIdentity(url)
-  const clash = otherDatabaseUrls().find((other) => databaseIdentity(other.url) === target)
+  const clash = otherDatabaseUrls(cwd).find((other) => databaseIdentity(other.url) === target)
   if (clash) {
     throw new Error(
-      `Refusing: DATABASE_URL (${target}) is the same database as ${clash.file}. Point .env.test at the test branch.`,
+      `Refusing: DATABASE_URL (${target}) is the same database as ${clash.file}. Point the test env file at the test database.`,
     )
   }
 }
