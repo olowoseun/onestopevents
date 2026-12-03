@@ -58,17 +58,22 @@ test.describe('Storefront', () => {
 
     await card.getByRole('spinbutton', { name: `Quantity of ${item.name}` }).fill('10')
     await card.getByRole('button', { name: 'Add to Quote' }).click()
-    await expect(card.getByRole('spinbutton', { name: `Quantity of ${item.name}` })).toHaveValue('1')
+    await expect(card.getByRole('spinbutton', { name: `Quantity of ${item.name}` })).toHaveValue(
+      '1',
+    )
 
-    await page.getByRole('button', { name: /quote cart/i }).first().click()
+    await page
+      .getByRole('button', { name: /quote cart/i })
+      .first()
+      .click()
     const sheet = page.getByRole('dialog')
     await expect(sheet.getByText(item.name)).toBeVisible()
     await expect(sheet.getByText('£60.00').first()).toBeVisible() // 10 × £3 × 2 days
 
     await sheet.getByLabel('Full name').fill('E2E Customer')
     await sheet.getByLabel('Email').fill(email)
-    await sheet.getByLabel('Phone').fill('01225 000000')
-    await sheet.getByLabel('Venue / delivery address').fill('1 Test Lane, Bath')
+    await sheet.getByLabel('Phone').fill('+000 117 496 0000')
+    await sheet.getByLabel('Venue / delivery address').fill('1 Test Lane, Testville')
     await sheet.getByRole('button', { name: 'Request Quote' }).click()
 
     await expect(sheet.getByText('Quote request received')).toBeVisible()
