@@ -17,8 +17,8 @@ import { loadTestEnv, resolveTestEnvFile } from './helpers/load-test-env'
 
 const LOCAL_DEV = 'postgresql://localhost:5432/onestopevents_dev'
 const LOCAL_TEST = 'postgresql://localhost:5432/onestopevents_test'
-const NEON_TEST = 'postgresql://u:p@ep-test-123-pooler.eu-west-2.aws.neon.tech/neondb'
-const NEON_DEV = 'postgresql://u:p@ep-dev-456-pooler.eu-west-2.aws.neon.tech/neondb'
+const REMOTE_TEST = 'postgresql://u:p@ep-test-123-pooler.db.example.com/app_test'
+const REMOTE_DEV = 'postgresql://u:p@ep-dev-456-pooler.db.example.com/app_dev'
 
 let dir: string
 let savedEnv: NodeJS.ProcessEnv
@@ -38,7 +38,7 @@ afterEach(() => {
 
 describe('resolveTestEnvFile / loadTestEnv', () => {
   it('prefers .env.test.local over .env.test', () => {
-    writeEnv('.env.test', NEON_TEST)
+    writeEnv('.env.test', REMOTE_TEST)
     writeEnv('.env.test.local', LOCAL_TEST)
 
     expect(resolveTestEnvFile(dir)).toBe(path.join(dir, '.env.test.local'))
@@ -50,10 +50,10 @@ describe('resolveTestEnvFile / loadTestEnv', () => {
   })
 
   it('falls back to .env.test when there is no .env.test.local', () => {
-    writeEnv('.env.test', NEON_TEST)
+    writeEnv('.env.test', REMOTE_TEST)
 
     const loaded = loadTestEnv(dir)
-    expect(loaded.DATABASE_URL).toBe(NEON_TEST)
+    expect(loaded.DATABASE_URL).toBe(REMOTE_TEST)
     expect(process.env.TEST_ENV_FILE).toBe(path.join(dir, '.env.test'))
   })
 
@@ -73,9 +73,9 @@ describe('resolveTestEnvFile / loadTestEnv', () => {
 
 describe('otherDatabaseUrls', () => {
   it('excludes only the loaded test env file and *.example templates', () => {
-    writeEnv('.env', NEON_DEV)
+    writeEnv('.env', REMOTE_DEV)
     writeEnv('.env.local', LOCAL_DEV)
-    writeEnv('.env.test', NEON_TEST)
+    writeEnv('.env.test', REMOTE_TEST)
     writeEnv('.env.test.local', LOCAL_TEST)
     writeEnv('.env.local.example', LOCAL_DEV)
 
@@ -92,9 +92,9 @@ describe('databaseIdentity', () => {
     expect(databaseIdentity(LOCAL_TEST)).not.toBe(databaseIdentity(LOCAL_DEV))
   })
 
-  it('treats the Neon pooled and direct hostnames as the same database', () => {
-    const direct = NEON_TEST.replace('-pooler', '')
-    expect(databaseIdentity(direct)).toBe(databaseIdentity(NEON_TEST))
+  it('treats pooled (-pooler) and direct hostnames as the same database', () => {
+    const direct = REMOTE_TEST.replace('-pooler', '')
+    expect(databaseIdentity(direct)).toBe(databaseIdentity(REMOTE_TEST))
   })
 })
 
@@ -105,9 +105,9 @@ describe('assertTestDatabase', () => {
   })
 
   it('accepts a local test database distinct from every other env file', () => {
-    writeEnv('.env', NEON_DEV)
+    writeEnv('.env', REMOTE_DEV)
     writeEnv('.env.local', LOCAL_DEV)
-    writeEnv('.env.test', NEON_TEST)
+    writeEnv('.env.test', REMOTE_TEST)
     writeEnv('.env.test.local', LOCAL_TEST)
 
     expect(() => assertTestDatabase(LOCAL_TEST, dir)).not.toThrow()
