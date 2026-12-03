@@ -13,7 +13,15 @@
 import { APIError, getPayload, type Payload } from 'payload'
 
 import config from '@payload-config'
-import type { Booking, Bundle, Category, Customer, Item, ItemMaintenance, Role } from '@/payload-types'
+import type {
+  Booking,
+  Bundle,
+  Category,
+  Customer,
+  Item,
+  ItemMaintenance,
+  Role,
+} from '@/payload-types'
 import { SYSTEM_ROLES, type SystemRoleSlug } from '@/access/permissions'
 import { slugify } from '@/collections/categories'
 import { addDays, daysInRange, toDay, toDayNoonISO } from '@/lib/dates'
@@ -52,9 +60,9 @@ type SeedBundle = {
 
 // super_admin first: on an empty DB the first user is auto-promoted to super_admin.
 const users: SeedUser[] = [
-  { email: 'admin@rental.test', fullName: 'Ada Admin', role: 'super_admin' },
-  { email: 'warehouse@rental.test', fullName: 'Wale Warehouse', role: 'warehouse_manager' },
-  { email: 'sales@rental.test', fullName: 'Sade Sales', role: 'sales_agent' },
+  { email: 'admin@rental.test', fullName: 'Demo Admin', role: 'super_admin' },
+  { email: 'warehouse@rental.test', fullName: 'Demo Warehouse Manager', role: 'warehouse_manager' },
+  { email: 'sales@rental.test', fullName: 'Demo Sales Agent', role: 'sales_agent' },
 ]
 
 const categories: SeedCategory[] = [
@@ -251,7 +259,9 @@ const tally = (): Counts => ({ created: 0, skipped: 0 })
  * Built-in roles with their default permission matrices (`isSystemRole: true`). Existing roles
  * are left as admins configured them.
  */
-async function seedRoles(payload: Payload): Promise<{ counts: Counts; bySlug: Map<string, Role['id']> }> {
+async function seedRoles(
+  payload: Payload,
+): Promise<{ counts: Counts; bySlug: Map<string, Role['id']> }> {
   const counts = tally()
   const { totalDocs: existing } = await payload.count({
     collection: 'roles',
@@ -499,24 +509,24 @@ async function verifyAvailability(payload: Payload): Promise<void> {
 
 const customers: Omit<Customer, 'id' | 'createdAt' | 'updatedAt' | 'bookings'>[] = [
   {
-    fullName: 'Chioma Eze',
-    companyName: 'Bloom Weddings & Events',
-    email: 'chioma@bloomweddings.test',
-    phone: '+234 803 555 0142',
-    billingAddress: '14 Admiralty Way, Lekki Phase 1, Lagos',
+    fullName: 'Demo Customer A',
+    companyName: 'Sample Weddings & Events',
+    email: 'customer-a@sample-weddings.test',
+    phone: '+000 000 000 0001',
+    billingAddress: '1 Example Avenue, Demo District, Lagos',
   },
   {
-    fullName: 'Daniel Mensah',
-    companyName: 'Northstar Consulting Ltd',
-    email: 'daniel.mensah@northstar.test',
-    phone: '+234 809 555 0187',
-    billingAddress: '3rd Floor, 22 Adeola Odeku Street, Victoria Island, Lagos',
+    fullName: 'Demo Customer B',
+    companyName: 'Demo Consulting Ltd',
+    email: 'customer-b@demo-consulting.test',
+    phone: '+000 000 000 0002',
+    billingAddress: 'Unit 2, 10 Placeholder Road, Demo District, Lagos',
   },
   {
-    fullName: 'Funmi Adebayo',
-    email: 'funmi.adebayo@example.test',
-    phone: '+234 802 555 0110',
-    billingAddress: '7 Oduduwa Crescent, Ikeja GRA, Lagos',
+    fullName: 'Demo Customer C',
+    email: 'customer-c@example.test',
+    phone: '+000 000 000 0003',
+    billingAddress: '3 Fixture Close, Demo District, Lagos',
   },
 ]
 
@@ -538,13 +548,13 @@ type SeedBooking = {
 // Event days relative to next Monday (0). All overlap Fri–Sat to exercise stock contention.
 const seedBookings: SeedBooking[] = [
   {
-    seedKey: 'booking:wedding-eze-okafor',
-    notes: 'Seed booking: Eze–Okafor wedding reception.',
-    customerEmail: 'chioma@bloomweddings.test',
+    seedKey: 'booking:wedding-sample',
+    notes: 'Seed booking: Sample wedding reception.',
+    customerEmail: 'customer-a@sample-weddings.test',
     status: 'confirmed',
     eventFrom: 4, // Fri
     eventTo: 5, // Sat
-    deliveryAddress: 'Harbour Point Gardens, Victoria Island, Lagos',
+    deliveryAddress: 'Example Gardens, Demo District, Lagos',
     securityDeposit: 500,
     lines: [
       { sku: 'CHR-CHV-GLD', quantity: 150 },
@@ -554,13 +564,13 @@ const seedBookings: SeedBooking[] = [
     ],
   },
   {
-    seedKey: 'booking:dinner-northstar',
-    notes: 'Seed booking: Northstar year-end client dinner.',
-    customerEmail: 'daniel.mensah@northstar.test',
+    seedKey: 'booking:dinner-demo-consulting',
+    notes: 'Seed booking: Demo Consulting year-end client dinner.',
+    customerEmail: 'customer-b@demo-consulting.test',
     status: 'confirmed',
     eventFrom: 5, // Sat
     eventTo: 5,
-    deliveryAddress: 'Northstar HQ rooftop, Victoria Island, Lagos',
+    deliveryAddress: 'Demo Consulting rooftop, Demo District, Lagos',
     securityDeposit: 300,
     lines: [
       { sku: 'BND-BANQ-50', quantity: 2 },
@@ -568,13 +578,13 @@ const seedBookings: SeedBooking[] = [
     ],
   },
   {
-    seedKey: 'booking:party-adebayo-40th',
-    notes: 'Seed booking: Adebayo 40th birthday garden party.',
-    customerEmail: 'funmi.adebayo@example.test',
+    seedKey: 'booking:party-customer-c-40th',
+    notes: 'Seed booking: Demo Customer C 40th birthday garden party.',
+    customerEmail: 'customer-c@example.test',
     status: 'dispatched',
     eventFrom: 3, // Thu
     eventTo: 4, // Fri
-    deliveryAddress: '7 Oduduwa Crescent, Ikeja GRA, Lagos',
+    deliveryAddress: '3 Fixture Close, Demo District, Lagos',
     securityDeposit: 400,
     lines: [
       { sku: 'BND-GRDN-TENT', quantity: 1 },
@@ -582,13 +592,13 @@ const seedBookings: SeedBooking[] = [
     ],
   },
   {
-    seedKey: 'booking:quote-bloom-over-capacity',
-    notes: 'Seed booking: Bloom engagement party (quote, intentionally over capacity).',
-    customerEmail: 'chioma@bloomweddings.test',
+    seedKey: 'booking:quote-sample-over-capacity',
+    notes: 'Seed booking: Sample engagement party (quote, intentionally over capacity).',
+    customerEmail: 'customer-a@sample-weddings.test',
     status: 'quote',
     eventFrom: 5, // Sat
     eventTo: 5,
-    deliveryAddress: 'Lekki Leisure Lake, Lekki, Lagos',
+    deliveryAddress: 'Demo Lakeside Park, Demo District, Lagos',
     securityDeposit: 0,
     lines: [
       { sku: 'CHR-CHV-GLD', quantity: 200 },
@@ -701,7 +711,10 @@ async function seedBookingsData(
       continue
     }
 
-    const customer = must(customerIds.get(booking.customerEmail), `customer ${booking.customerEmail}`)
+    const customer = must(
+      customerIds.get(booking.customerEmail),
+      `customer ${booking.customerEmail}`,
+    )
     const lineItems: Booking['lineItems'] = booking.lines.map(({ sku, quantity }) => {
       const bundle = bundleIds.get(sku)
       if (bundle !== undefined) return { lineType: 'bundle', bundle, quantity }
@@ -771,7 +784,8 @@ async function independentAvailability(payload: Payload, start: string, end: str
 
   for (const b of bookings.docs) {
     for (const line of b.lineItems) {
-      if (line.lineType === 'item') add(line.item, b.blockedStartDate, b.blockedEndDate, line.quantity)
+      if (line.lineType === 'item')
+        add(line.item, b.blockedStartDate, b.blockedEndDate, line.quantity)
       if (line.lineType === 'bundle') {
         const snapshot = line.bundleComponentsSnapshot ?? []
         const components =
@@ -960,7 +974,10 @@ async function verifyEngineRules(
     const deleteItem = await captureError(() =>
       payload.delete({ collection: 'items', id: chairs.id }),
     )
-    const itemKept = await payload.count({ collection: 'items', where: { id: { equals: chairs.id } } })
+    const itemKept = await payload.count({
+      collection: 'items',
+      where: { id: { equals: chairs.id } },
+    })
     check(
       'Deleting an item that bookings use is rejected with 409',
       deleteItem.status === 409 && itemKept.totalDocs === 1,
@@ -1167,7 +1184,7 @@ async function verifyBookings(
   }
 
   // 3. Engine vs independent calculation on the busiest day (the Saturday dinner).
-  const dinner = bookings.find((b) => b.seedKey === 'booking:dinner-northstar')
+  const dinner = bookings.find((b) => b.seedKey === 'booking:dinner-demo-consulting')
   const busiest = dinner ? toDay(dinner.eventStartDate) : nextWeek().start
   const engine = await getAvailableInventory(busiest, busiest, { payload })
   const expected = await independentAvailability(payload, busiest, busiest)
@@ -1182,7 +1199,7 @@ async function verifyBookings(
   )
 
   // 4. Over-capacity confirmation is rejected and rolled back.
-  const overQuote = bookings.find((b) => b.seedKey === 'booking:quote-bloom-over-capacity')
+  const overQuote = bookings.find((b) => b.seedKey === 'booking:quote-sample-over-capacity')
   if (overQuote && overQuote.status === 'quote') {
     const range = await getAvailableInventory(
       toDay(overQuote.blockedStartDate),

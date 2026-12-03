@@ -36,18 +36,18 @@ afterAll(async () => {
   await resetTestDatabase()
 })
 
-const EMAIL = `jane.doe${TEST_EMAIL_DOMAIN}`
+const EMAIL = `test-customer${TEST_EMAIL_DOMAIN}`
 
 /** A valid 2-day request (12-20 … 12-21) for `lines`. */
 const request = (
   lines: SubmitCustomerQuoteInput['lines'],
   overrides: Partial<SubmitCustomerQuoteInput> = {},
 ): SubmitCustomerQuoteInput => ({
-  fullName: 'Jane Doe',
-  companyName: 'Doe Weddings',
+  fullName: 'Test Customer',
+  companyName: 'Test Weddings',
   email: EMAIL,
-  phone: '+44 7700 900123',
-  deliveryAddress: 'The Old Barn, Bath BA1 1AA',
+  phone: '+000 7700 900123',
+  deliveryAddress: 'The Old Barn, Testville ZZ99 9ZZ',
   notes: 'Access via the side gate.',
   eventStartDate: testDay('12-20'),
   eventEndDate: testDay('12-21'),
@@ -100,7 +100,7 @@ describe('submitCustomerQuote: happy path', () => {
     expect(toDay(booking.eventEndDate)).toBe(testDay('12-21'))
     expect(toDay(booking.blockedStartDate)).toBe(testDay('12-19'))
     expect(toDay(booking.blockedEndDate)).toBe(testDay('12-22'))
-    expect(booking.deliveryAddress).toBe('The Old Barn, Bath BA1 1AA')
+    expect(booking.deliveryAddress).toBe('The Old Barn, Testville ZZ99 9ZZ')
     expect(booking.notes).toBe('Access via the side gate.')
     expect(booking.lineItems.map((l) => [l.unitPriceSnapshot, l.lineTotal])).toEqual([
       [2.5, 100],
@@ -109,10 +109,10 @@ describe('submitCustomerQuote: happy path', () => {
     expect(booking.totalAmount).toBe(300)
 
     expect(booking.customer).toMatchObject({
-      fullName: 'Jane Doe',
-      companyName: 'Doe Weddings',
+      fullName: 'Test Customer',
+      companyName: 'Test Weddings',
       email: EMAIL,
-      phone: '+44 7700 900123',
+      phone: '+000 7700 900123',
     })
   })
 
@@ -123,8 +123,8 @@ describe('submitCustomerQuote: happy path', () => {
     const first = await submitCustomerQuote(request(line))
     const second = await submitCustomerQuote(
       request(line, {
-        email: `  JANE.Doe${TEST_EMAIL_DOMAIN.toUpperCase()} `,
-        phone: '01225 000000',
+        email: `  TEST-Customer${TEST_EMAIL_DOMAIN.toUpperCase()} `,
+        phone: '+000 117 496 0000',
       }),
     )
     expect(first.success && second.success).toBe(true)
@@ -138,8 +138,8 @@ describe('submitCustomerQuote: happy path', () => {
       collection: 'customers',
       id: Number(docs[0]?.customer),
     })
-    expect(customer.phone).toBe('+44 7700 900123') // stored record untouched
-    expect(docs[1]?.notes).toContain('Phone: 01225 000000') // difference recorded for staff
+    expect(customer.phone).toBe('+000 7700 900123') // stored record untouched
+    expect(docs[1]?.notes).toContain('Phone: +000 117 496 0000') // difference recorded for staff
   })
 
   it('matches an existing customer whose email was stored in mixed case', async () => {

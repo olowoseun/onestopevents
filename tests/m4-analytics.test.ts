@@ -256,7 +256,7 @@ describe('getUpcomingLogistics', () => {
     await payload.update({
       collection: 'bookings',
       id: wedding.id,
-      data: { deliveryAddress: '1 Church Lane, Bath' },
+      data: { deliveryAddress: '1 Test Lane, Testville' },
       overrideAccess: true,
     })
     const later = await book(chair, 10, testDay('12-15'), testDay('12-20'), 'confirmed')
@@ -288,7 +288,7 @@ describe('getUpcomingLogistics', () => {
       date: testDay('12-12'),
       customerName: customer.fullName,
       companyName: null,
-      deliveryAddress: '1 Church Lane, Bath',
+      deliveryAddress: '1 Test Lane, Testville',
       status: 'confirmed',
       itemSummary: '2x Marquee Canopy, 60x Chiavari Chair',
     })
